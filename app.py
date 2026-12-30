@@ -1,5 +1,6 @@
 from pathlib import Path
-import traceback
+import logging
+import uuid
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -9,6 +10,9 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from backend import run_travel_agent, resume_travel_agent
+from guardrails import blocked_message, rule_check
+
+log = logging.getLogger("tripmate.app")
 
 # This is kept from the original project to allow the existing synchronous
 # agent functions to call async MCP helpers inside FastAPI.
@@ -24,7 +28,7 @@ app = FastAPI(
         "LangGraph Multi-Agent Travel Planner with Supervisor, Guardrails, "
         "Human-in-the-Loop, and FastAPI Frontend"
     ),
-    version="2.0.0",
+    version="3.0.0",
 )
 
 app.mount(
@@ -36,15 +40,30 @@ app.mount(
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
+# Hard size caps protect the server; the guardrail gives the friendly message
+# for anything over its own (smaller) limit.
 class TravelRequest(BaseModel):
-    message: str
-    thread_id: str | None = None
+    message: str = Field(max_length=10_000)
+    thread_id: str | None = Field(default=None, max_length=128)
 
 
 class ApprovalRequest(BaseModel):
-    thread_id: str = Field(min_length=1)
+    thread_id: str = Field(min_length=1, max_length=128)
     approved: bool
-    feedback: str = ""
+    feedback: str = Field(default="", max_length=10_000)
+
+
+def _server_error(context: str) -> JSONResponse:
+    """Log the details server-side; give the client only a reference ID."""
+    error_id = uuid.uuid4().hex[:8]
+    log.exception("%s failed (ref %s)", context, error_id)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "success": False,
+            "error": f"Something went wrong. Reference: {error_id}",
+        },
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -82,17 +101,8 @@ async def travel_planner(request_data: TravelRequest):
             }
         )
 
-    except Exception as exc:
-        print("ERROR:", exc)
-        traceback.print_exc()
-
-        return JSONResponse(
-            status_code=500,
-            content={
-                "success": False,
-                "error": str(exc),
-            },
-        )
+    except Exception:
+        return _server_error("Travel request")
 
 
 @app.post("/api/travel/approve")
@@ -107,6 +117,17 @@ async def approve_travel_plan(request_data: ApprovalRequest):
                 },
             )
 
+        # Revision feedback is user text that reaches the final prompt, so it
+        # gets the guardrail's cheap rule layer too.
+        feedback = request_data.feedback.strip()
+        if feedback:
+            decision = rule_check(feedback)
+            if decision is not None:
+                return JSONResponse(
+                    status_code=400,
+                    content={"success": False, "error": blocked_message(decision)},
+                )
+
         result = resume_travel_agent(
             thread_id=request_data.thread_id,
             approved=request_data.approved,
@@ -120,17 +141,8 @@ async def approve_travel_plan(request_data: ApprovalRequest):
             }
         )
 
-    except Exception as exc:
-        print("APPROVAL ERROR:", exc)
-        traceback.print_exc()
-
-        return JSONResponse(
-            status_code=500,
-            content={
-                "success": False,
-                "error": str(exc),
-            },
-        )
+    except Exception:
+        return _server_error("Approval")
 
 
 @app.get("/health")
@@ -139,9 +151,12 @@ async def health_check():
         "status": "ok",
         "message": "TripMate AI API is running",
         "features": [
+            "claude_on_amazon_bedrock",
             "supervisor_agent",
-            "input_guardrail",
+            "fail_closed_input_guardrail",
+            "output_guardrail",
             "human_in_the_loop",
+            "mcp_tools",
         ],
     }
 
