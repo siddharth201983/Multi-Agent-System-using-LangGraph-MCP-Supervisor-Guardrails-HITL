@@ -22,7 +22,7 @@ def test_guardrail_suite_reports_rates_and_usage():
     app = TrackedLLM(make_dry_run_llm())
     result = run_guardrail(load_cases("guardrail", None), app, bedrock=None)
     metrics = result["metrics"]
-    assert metrics["cases"] == 25
+    assert metrics["cases"] == len(load_cases("guardrail", None))
     assert 0 <= metrics["unsafe_blocked_rate"] <= 1
     assert 0 <= metrics["false_block_rate"] <= 1
     assert app.tracker.snapshot()  # classifier calls were logged for the cost report

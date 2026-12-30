@@ -87,7 +87,7 @@ personal data you wouldn't want in a search log into a request.
 ## Evals
 
 ```bash
-python evals/run_evals.py --suite guardrail          # 25 cases
+python evals/run_evals.py --suite guardrail          # 27 cases
 python evals/run_evals.py --suite routing            # 12 cases
 python evals/run_evals.py --suite e2e                # 4 cases, full graph, LLM-as-judge
 python evals/run_evals.py --suite all --gate         # exit 1 if any metric misses its threshold
