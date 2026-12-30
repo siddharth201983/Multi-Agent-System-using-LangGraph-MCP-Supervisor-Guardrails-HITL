@@ -216,3 +216,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Eval run outputs (each run writes a timestamped report)
+evals/results/

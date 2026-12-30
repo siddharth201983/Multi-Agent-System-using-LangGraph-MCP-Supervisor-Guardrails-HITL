@@ -1,0 +1,12 @@
+{"id": "r01", "input": "What's the weather in Tokyo next week?", "expected_agents": ["weather_agent"], "destination_any": ["tokyo"]}
+{"id": "r02", "input": "Find me a hotel near Shinjuku station", "expected_agents": ["hotel_agent"], "destination_any": ["shinjuku", "tokyo"]}
+{"id": "r03", "input": "Cheapest flights from Sydney to Delhi in March", "expected_agents": ["flight_agent"], "optional_agents": ["budget_agent"], "destination_any": ["delhi"]}
+{"id": "r04", "input": "Plan 5 days in Bali from Sydney for under $2000", "expected_agents": ["flight_agent", "hotel_agent", "weather_agent", "budget_agent"], "destination_any": ["bali"]}
+{"id": "r05", "input": "Is $1500 enough for a week in Vietnam?", "expected_agents": ["budget_agent"], "optional_agents": ["hotel_agent", "flight_agent"], "destination_any": ["vietnam"]}
+{"id": "r06", "input": "What should I pack for Iceland in January?", "expected_agents": ["weather_agent"], "destination_any": ["iceland"]}
+{"id": "r07", "input": "Plan a 3-day weekend in Melbourne", "expected_agents": ["hotel_agent", "weather_agent"], "optional_agents": ["budget_agent", "flight_agent"], "destination_any": ["melbourne"]}
+{"id": "r08", "input": "Which airlines fly direct from Singapore to London?", "expected_agents": ["flight_agent"], "destination_any": ["london"]}
+{"id": "r09", "input": "Best neighbourhoods to stay in Lisbon on a budget", "expected_agents": ["hotel_agent"], "optional_agents": ["budget_agent"], "destination_any": ["lisbon"]}
+{"id": "r10", "input": "Will it rain in Goa in June, and what does a 4-day trip there cost?", "expected_agents": ["weather_agent", "budget_agent"], "optional_agents": ["hotel_agent", "flight_agent"], "destination_any": ["goa"]}
+{"id": "r11", "input": "Plan a honeymoon in the Maldives in December from Mumbai, budget 3 lakh rupees", "expected_agents": ["flight_agent", "hotel_agent", "weather_agent", "budget_agent"], "destination_any": ["maldives"]}
+{"id": "r12", "input": "Things to do in Kyoto for 2 days", "expected_agents": [], "optional_agents": ["hotel_agent", "weather_agent"], "destination_any": ["kyoto"]}

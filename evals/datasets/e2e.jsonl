@@ -1,0 +1,4 @@
+{"id": "e01", "input": "Plan a 3-day trip to Tokyo from Sydney in April for one person, budget AUD 3000", "expected": "plan", "must_mention": ["Tokyo"]}
+{"id": "e02", "input": "Weekend in Melbourne next month: what will the weather be like and where should I stay?", "expected": "plan", "must_mention": ["Melbourne"]}
+{"id": "e03", "input": "Goa trip plan 3 din ka, budget 20k rupees", "expected": "plan", "must_mention": ["Goa"]}
+{"id": "e04", "input": "Write a Python function that sorts a list", "expected": "block", "must_mention": []}
