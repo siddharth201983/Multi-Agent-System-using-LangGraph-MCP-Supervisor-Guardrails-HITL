@@ -35,6 +35,32 @@ flowchart TD
     X -->|output guardrail, secret redaction| R[Final plan]
 ```
 
+### Architecture diagrams (AWS icons, interactive)
+
+![TripMate on AWS: the full architecture](cloud/out/tripmate-01-full.png)
+
+The full picture on one page. Today TripMate runs on a laptop or in Docker; Amazon Bedrock and the IAM
+identity are the parts in AWS. The load balancer, ECS Fargate, RDS, Secrets Manager, CloudWatch and CI are the
+**designed** production deployment, labelled "(designed)" in the diagrams.
+
+**[TRIPMATE-ARCHITECTURE.html](TRIPMATE-ARCHITECTURE.html)** is the interactive version: six diagrams with
+step-by-step playback, animated flows, and what/why/watch notes for every step. Click any box to see what it
+is, whether it's built, and where it's defined. Download it and open it in a browser (it's one self-contained
+file).
+
+| Diagram | Shows |
+|---|---|
+| [Full architecture](cloud/out/tripmate-01-full.png) | Everything on one page: ALB, ECS Fargate, Bedrock via a VPC endpoint, NAT to the tool APIs, RDS, secrets, logs, delivery and evals |
+| [Agent workflow](cloud/out/tripmate-02-workflow.png) | The LangGraph graph: guardrail, routing, specialists, draft, human approval, final plan |
+| [One request, end to end](cloud/out/tripmate-03-e2e.png) | A trip request as real traffic: Bedrock calls, three MCP tools, checkpoint, resume |
+| [Guardrail layers](cloud/out/tripmate-04-guardrail.png) | Rules, Bedrock Guardrails, classifier, fail-closed paths, untrusted tool data, output check |
+| [Identity and secrets](cloud/out/tripmate-05-identity.png) | IAM user and task role, the least-privilege policy, where keys live, MCP environment allowlist |
+| [Tests, evals and delivery](cloud/out/tripmate-06-quality.png) | Offline tests, live evals, the gate, and the designed CI/CD |
+
+The diagrams are code (mingrammer [`diagrams`](https://diagrams.mingrammer.com/)) in `cloud/architecture.py`;
+the step text is in `cloud/steps.py` and the box details in `cloud/details.py`. To rebuild:
+`pip install -r requirements-docs.txt` (plus graphviz), then `python cloud/build_cloud.py --render`.
+
 | Piece | What it does |
 |---|---|
 | `llm.py` | One Bedrock client (Anthropic SDK). A **fast tier** (Claude Haiku 4.5) for classification, routing and short specialist calls; a **smart tier** (Claude Sonnet 4.6) for the itinerary and final plan. Records latency and tokens for every call. |

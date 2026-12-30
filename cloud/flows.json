@@ -1,0 +1,740 @@
+[
+ {
+  "key": "full",
+  "file": "tripmate-01-full",
+  "title": "TripMate on AWS: the full architecture on one page",
+  "steps": [
+   {
+    "t": "A traveller asks for a trip",
+    "e": [
+     [
+      "travellers",
+      "alb"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The load balancer hands the request to the app",
+    "e": [
+     [
+      "alb",
+      "app"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Guardrail and routing run on the fast model",
+    "e": [
+     [
+      "app",
+      "vpce"
+     ],
+     [
+      "vpce",
+      "haiku"
+     ],
+     [
+      "vpce",
+      "bedrock_guardrails"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Specialist agents call their tools over MCP",
+    "e": [
+     [
+      "app",
+      "mcp_weather"
+     ],
+     [
+      "app",
+      "mcp_aviation"
+     ],
+     [
+      "app",
+      "nat"
+     ],
+     [
+      "mcp_weather",
+      "nat"
+     ],
+     [
+      "mcp_aviation",
+      "nat"
+     ],
+     [
+      "nat",
+      "tavily"
+     ],
+     [
+      "nat",
+      "openweather"
+     ],
+     [
+      "nat",
+      "aviationstack_api"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The itinerary is drafted on the smart model",
+    "e": [
+     [
+      "vpce",
+      "sonnet"
+     ]
+    ],
+    "n": [
+     "app"
+    ]
+   },
+   {
+    "t": "The run pauses and its state is saved",
+    "e": [
+     [
+      "app",
+      "rds"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The traveller approves and gets the final plan",
+    "e": [
+     [
+      "rds",
+      "app"
+     ]
+    ],
+    "n": [
+     "travellers",
+     "alb",
+     "sonnet"
+    ]
+   },
+   {
+    "t": "Keys and permissions",
+    "e": [
+     [
+      "secrets",
+      "app"
+     ],
+     [
+      "task_role",
+      "app"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Logs and alarms",
+    "e": [
+     [
+      "app",
+      "cloudwatch"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "How new code gets there",
+    "e": [
+     [
+      "github",
+      "gha"
+     ],
+     [
+      "gha",
+      "ecr"
+     ],
+     [
+      "ecr",
+      "app"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "How quality is measured",
+    "e": [
+     [
+      "developer",
+      "haiku"
+     ],
+     [
+      "developer",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ },
+ {
+  "key": "workflow",
+  "file": "tripmate-02-workflow",
+  "title": "Agent workflow: the LangGraph graph",
+  "steps": [
+   {
+    "t": "A request enters the graph",
+    "e": [
+     [
+      "wf_start",
+      "wf_guard"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The guardrail decides first",
+    "e": [
+     [
+      "wf_guard",
+      "wf_route"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Anything that isn't travel stops here",
+    "e": [
+     [
+      "wf_guard",
+      "wf_blocked"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The supervisor picks only the agents needed",
+    "e": [
+     [
+      "wf_route",
+      "wf_flight"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Specialists run in a fixed order",
+    "e": [
+     [
+      "wf_flight",
+      "wf_hotel"
+     ],
+     [
+      "wf_hotel",
+      "wf_weather"
+     ],
+     [
+      "wf_weather",
+      "wf_budget"
+     ],
+     [
+      "wf_budget",
+      "wf_itinerary"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The itinerary agent writes a draft",
+    "e": [
+     [
+      "wf_itinerary",
+      "wf_human"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The graph pauses for a person",
+    "e": [
+     [
+      "wf_human",
+      "wf_checkpointer"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Approve, or send feedback",
+    "e": [
+     [
+      "wf_human",
+      "wf_final"
+     ],
+     [
+      "wf_human",
+      "wf_feedback"
+     ],
+     [
+      "wf_feedback",
+      "wf_final"
+     ],
+     [
+      "wf_feedback",
+      "wf_blocked"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The final plan is checked on the way out",
+    "e": [
+     [
+      "wf_final",
+      "wf_output"
+     ],
+     [
+      "wf_output",
+      "wf_end"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ },
+ {
+  "key": "e2e",
+  "file": "tripmate-03-e2e",
+  "title": "End to end: one trip request, from the browser to the final plan",
+  "steps": [
+   {
+    "t": "The traveller sends a request",
+    "e": [
+     [
+      "e_traveller",
+      "e_api"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The graph starts a run",
+    "e": [
+     [
+      "e_api",
+      "e_graph"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Guardrail check on Haiku",
+    "e": [
+     [
+      "e_graph",
+      "haiku"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The supervisor routes on Haiku",
+    "e": [],
+    "n": [
+     "e_graph",
+     "haiku"
+    ]
+   },
+   {
+    "t": "The hotel agent searches Tavily",
+    "e": [
+     [
+      "e_graph",
+      "tavily"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The weather agent asks its own MCP server",
+    "e": [
+     [
+      "e_graph",
+      "e_weather_mcp"
+     ],
+     [
+      "e_weather_mcp",
+      "openweather"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The flight agent queries AviationStack",
+    "e": [
+     [
+      "e_graph",
+      "e_aviation_mcp"
+     ],
+     [
+      "e_aviation_mcp",
+      "aviationstack_api"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The budget agent checks the cost",
+    "e": [],
+    "n": [
+     "e_graph",
+     "haiku"
+    ]
+   },
+   {
+    "t": "Sonnet writes the draft itinerary",
+    "e": [
+     [
+      "e_graph",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The run pauses and the draft goes back",
+    "e": [
+     [
+      "e_graph",
+      "e_checkpointer"
+     ],
+     [
+      "e_api",
+      "e_traveller"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The traveller approves and the run resumes",
+    "e": [
+     [
+      "e_checkpointer",
+      "e_graph"
+     ]
+    ],
+    "n": [
+     "e_traveller",
+     "e_api",
+     "e_graph"
+    ]
+   },
+   {
+    "t": "Sonnet writes the final plan, which is checked and returned",
+    "e": [],
+    "n": [
+     "e_graph",
+     "sonnet",
+     "e_api",
+     "e_traveller"
+    ]
+   }
+  ]
+ },
+ {
+  "key": "guardrail",
+  "file": "tripmate-04-guardrail",
+  "title": "The guardrail, layer by layer",
+  "steps": [
+   {
+    "t": "Layer 1: cheap rules first",
+    "e": [
+     [
+      "g_text",
+      "g_rules"
+     ],
+     [
+      "g_rules",
+      "g_blocked"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Layer 2: managed filters, if configured",
+    "e": [
+     [
+      "g_rules",
+      "bedrock_guardrails"
+     ],
+     [
+      "bedrock_guardrails",
+      "g_blocked"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Layer 3: the classifier judges intent",
+    "e": [
+     [
+      "bedrock_guardrails",
+      "g_classifier"
+     ],
+     [
+      "g_classifier",
+      "g_allowed"
+     ],
+     [
+      "g_classifier",
+      "g_blocked"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "If it can't decide, it blocks",
+    "e": [
+     [
+      "g_classifier",
+      "g_retry"
+     ],
+     [
+      "g_retry",
+      "g_fail_closed"
+     ],
+     [
+      "bedrock_guardrails",
+      "g_fail_closed"
+     ],
+     [
+      "g_fail_closed",
+      "g_blocked"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Tool and web results are fenced off",
+    "e": [
+     [
+      "g_tool_results",
+      "g_untrusted"
+     ],
+     [
+      "g_untrusted",
+      "g_agent_prompts"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The answer is checked on the way out",
+    "e": [
+     [
+      "g_final_text",
+      "g_redact"
+     ],
+     [
+      "g_redact",
+      "g_bedrock_output"
+     ],
+     [
+      "g_bedrock_output",
+      "g_shown"
+     ],
+     [
+      "g_bedrock_output",
+      "g_withheld"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ },
+ {
+  "key": "identity",
+  "file": "tripmate-05-identity",
+  "title": "Identity, secrets and trust boundaries",
+  "steps": [
+   {
+    "t": "Locally: a dedicated IAM user",
+    "e": [
+     [
+      "i_developer",
+      "i_iam_user"
+     ],
+     [
+      "i_iam_user",
+      "i_policy"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "In AWS: a task role, with no keys at all",
+    "e": [
+     [
+      "task_role",
+      "i_policy"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Two models only, and only through their profiles",
+    "e": [
+     [
+      "i_policy",
+      "haiku"
+     ],
+     [
+      "i_policy",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Tool keys: .env locally, Secrets Manager in AWS",
+    "e": [
+     [
+      "i_envfile",
+      "i_app"
+     ],
+     [
+      "i_exec_role",
+      "secrets"
+     ],
+     [
+      "secrets",
+      "i_app"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Each MCP server gets only its own key",
+    "e": [
+     [
+      "i_app",
+      "i_mcp_aviation"
+     ],
+     [
+      "i_app",
+      "i_mcp_weather"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Keys never travel in URLs",
+    "e": [
+     [
+      "i_app",
+      "tavily"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Errors and the image give nothing away",
+    "e": [
+     [
+      "i_app",
+      "i_callers"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ },
+ {
+  "key": "quality",
+  "file": "tripmate-06-quality",
+  "title": "Tests, evals and delivery",
+  "steps": [
+   {
+    "t": "Offline tests on every change",
+    "e": [
+     [
+      "q_developer",
+      "q_pytest"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Live evals against Bedrock",
+    "e": [
+     [
+      "q_developer",
+      "q_evals"
+     ],
+     [
+      "q_evals",
+      "haiku"
+     ],
+     [
+      "q_evals",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Reports with accuracy, latency and cost",
+    "e": [
+     [
+      "q_evals",
+      "q_reports"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The gate turns metrics into pass or fail",
+    "e": [
+     [
+      "q_evals",
+      "q_gate"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "CI on every pull request (designed)",
+    "e": [
+     [
+      "q_developer",
+      "github"
+     ],
+     [
+      "github",
+      "gha"
+     ],
+     [
+      "gha",
+      "q_pytest"
+     ],
+     [
+      "gha",
+      "q_evals"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Build and ship (designed)",
+    "e": [
+     [
+      "gha",
+      "ecr"
+     ],
+     [
+      "ecr",
+      "q_ecs"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ }
+]

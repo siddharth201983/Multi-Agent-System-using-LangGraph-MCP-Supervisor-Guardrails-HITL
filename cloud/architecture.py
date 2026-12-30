@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""
+TripMate architecture diagrams, as code (mingrammer `diagrams`).
+
+Drawn from the code at main 69aa2d7 (30 Dec 2026). What exists today: the app (FastAPI + LangGraph),
+its MCP servers, Claude on Amazon Bedrock and the least-privilege IAM identity. It runs on a laptop
+or in Docker. The rest of the AWS picture (load balancer, ECS Fargate, RDS, Secrets Manager,
+CloudWatch, ECR, CI) is the DESIGNED production deployment, labelled "(designed)" on the diagrams.
+
+Each diagram is also a FLOW: edges carry step numbers, and the steps (title and the edges they light
+up) are written to flows.json. What each step SAYS is in steps.py, matched by step title, so a step
+added or renamed here needs its text there too. build_cloud.py turns the SVGs + flows.json + steps.py
++ details.py into the interactive TRIPMATE-ARCHITECTURE.html. Node ids are stable (nodeid=...) so the
+viewer can find them.
+
+    python cloud/architecture.py        # needs `pip install -r requirements-docs.txt` and graphviz
+"""
+import json
+import pathlib
+
+from diagrams import Cluster, Diagram, Edge
+from diagrams.aws.compute import ECR, Fargate
+from diagrams.aws.database import RDSPostgresqlInstance
+from diagrams.aws.general import Users as AwsUsers
+from diagrams.aws.management import CloudwatchLogs
+from diagrams.aws.ml import Bedrock
+from diagrams.aws.network import ALB, Endpoint, NATGateway
+from diagrams.aws.security import IAM, IAMRole, IdentityAndAccessManagementIamPermissions, SecretsManager
+from diagrams.onprem.ci import GithubActions
+from diagrams.onprem.client import User, Users
+from diagrams.onprem.database import Postgresql
+from diagrams.onprem.network import Internet
+from diagrams.onprem.vcs import Github
+from diagrams.programming.flowchart import (
+    Action,
+    Decision,
+    Delay,
+    Document,
+    Inspection,
+    InputOutput,
+    ManualInput,
+    MultipleDocuments,
+    Preparation,
+    StartEnd,
+)
+from diagrams.programming.framework import Fastapi
+from diagrams.programming.language import Python
+
+HERE = pathlib.Path(__file__).resolve().parent
+OUT = HERE / "out"
+OUT.mkdir(exist_ok=True)
+
+BASE_ATTR = {"fontsize": "15", "bgcolor": "white", "pad": "0.5", "splines": "spline", "nodesep": "0.6",
+             "ranksep": "1.2", "fontname": "Helvetica"}
+NODE_ATTR = {"fontname": "Helvetica", "fontsize": "12"}
+EDGE_ATTR = {"fontname": "Helvetica", "fontsize": "11"}
+
+GREEN = "darkgreen"   # inside AWS on a private path, or the allowed path through a check
+RED = "firebrick"     # leaves AWS for the internet, a blocked path, or a risk worth knowing
+REGISTRY = []
+
+
+class Flow:
+    """One diagram's step-through: edges labelled with step numbers, steps written to flows.json (text: steps.py)."""
+
+    def __init__(self, key, file, title):
+        self.key, self.file, self.title, self.steps = key, file, title, []
+        REGISTRY.append(self)
+
+    def step(self, title, nodes=()):
+        self.steps.append({"t": title, "e": [], "n": [n if isinstance(n, str) else n.nodeid for n in nodes]})
+        return len(self.steps)
+
+    def link(self, a, b, n, label="", **attrs):
+        self.steps[n - 1]["e"].append([a.nodeid, b.nodeid])
+        a >> Edge(label=f"{n}  {label}" if label else str(n), **attrs) >> b
+
+
+def diagram(flow, **extra):
+    return Diagram(flow.title, filename=str(OUT / flow.file), show=False, direction=extra.pop("direction", "LR"),
+                   outformat=["png", "svg"], graph_attr=BASE_ATTR | extra, node_attr=NODE_ATTR, edge_attr=EDGE_ATTR)
+
+
+# =========================================================================== #
+# 1. THE FULL ARCHITECTURE ON ONE PAGE (AWS target deployment).
+#
+# Users reach an ALB; one ECS Fargate service runs the TripMate container, with the two stdio MCP
+# servers as subprocesses inside it. Bedrock is reached privately through a bedrock-runtime VPC
+# endpoint; third-party APIs go out through a NAT gateway. RDS holds paused runs. Secrets Manager,
+# the task role, CloudWatch and ECR around it; GitHub Actions ships the image; evals hit Bedrock.
+# =========================================================================== #
+f = Flow("full", "tripmate-01-full", "TripMate on AWS: the full architecture on one page")
+a_ask = f.step("A traveller asks for a trip")
+a_alb = f.step("The load balancer hands the request to the app")
+a_fast = f.step("Guardrail and routing run on the fast model")
+a_tools = f.step("Specialist agents call their tools over MCP")
+a_smart = f.step("The itinerary is drafted on the smart model")
+a_pause = f.step("The run pauses and its state is saved")
+a_final = f.step("The traveller approves and gets the final plan")
+a_keys = f.step("Keys and permissions")
+a_logs = f.step("Logs and alarms")
+a_ship = f.step("How new code gets there")
+a_evals = f.step("How quality is measured")
+with diagram(f, ranksep="1.1"):
+    users = AwsUsers("Travellers\nbrowser", nodeid="travellers")
+    dev = User("Developer\nlive evals", nodeid="developer")
+    with Cluster("AWS account  ·  us-east-1"):
+        with Cluster("VPC  (designed)"):
+            with Cluster("Public subnets"):
+                alb = ALB("Application Load Balancer\nHTTPS :443", nodeid="alb")
+                nat = NATGateway("NAT gateway\noutbound only", nodeid="nat")
+            with Cluster("Private subnets"):
+                with Cluster("ECS Fargate task  ·  TripMate container"):
+                    app = Fargate("FastAPI + LangGraph\napp.py · backend.py", nodeid="app")
+                    mcp_w = Python("Weather MCP server\nstdio subprocess", nodeid="mcp_weather")
+                    mcp_a = Python("AviationStack MCP 1.8.1\nstdio subprocess", nodeid="mcp_aviation")
+                rds = RDSPostgresqlInstance("RDS PostgreSQL\nLangGraph checkpoints", nodeid="rds")
+                vpce = Endpoint("VPC endpoint\nbedrock-runtime", nodeid="vpce")
+        with Cluster("Amazon Bedrock  (in use today)"):
+            haiku = Bedrock("Claude Haiku 4.5\nfast tier", nodeid="haiku")
+            sonnet = Bedrock("Claude Sonnet 4.6\nsmart tier", nodeid="sonnet")
+            bguard = Bedrock("Bedrock Guardrails\noptional layer", nodeid="bedrock_guardrails")
+        secrets = SecretsManager("Secrets Manager\ntool API keys", nodeid="secrets")
+        role = IAMRole("ECS task role\nInvokeModel, 2 profiles", nodeid="task_role")
+        logs = CloudwatchLogs("CloudWatch Logs\n+ alarms", nodeid="cloudwatch")
+        ecr = ECR("ECR\ntripmate image", nodeid="ecr")
+    with Cluster("Third-party APIs  (internet)"):
+        tavily = Internet("Tavily MCP\nremote, HTTPS", nodeid="tavily")
+        av_api = Internet("AviationStack API", nodeid="aviationstack_api")
+        owm = Internet("OpenWeatherMap API", nodeid="openweather")
+    with Cluster("Delivery  (designed)"):
+        gh = Github("GitHub repo", nodeid="github")
+        gha = GithubActions("GitHub Actions\ntests · build · push", nodeid="gha")
+
+    f.link(users, alb, a_ask, "HTTPS", color=RED)
+    f.link(alb, app, a_alb, "/api/travel", color=GREEN)
+    f.link(app, vpce, a_fast, "InvokeModel", color=GREEN)
+    f.link(vpce, haiku, a_fast, "guardrail · routing", color=GREEN)
+    f.link(vpce, bguard, a_fast, "ApplyGuardrail", color=GREEN, style="dashed")
+    f.link(app, mcp_w, a_tools, "stdio")
+    f.link(app, mcp_a, a_tools, "stdio")
+    f.link(app, nat, a_tools, "Tavily search")
+    f.link(mcp_w, nat, a_tools)
+    f.link(mcp_a, nat, a_tools)
+    f.link(nat, tavily, a_tools, color=RED)
+    f.link(nat, owm, a_tools, color=RED)
+    f.link(nat, av_api, a_tools, color=RED)
+    f.steps[a_smart - 1]["n"] += ["app"]
+    f.link(vpce, sonnet, a_smart, "draft · final plan", color=GREEN)
+    f.link(app, rds, a_pause, "checkpoint", color=GREEN)
+    f.steps[a_final - 1]["n"] += ["travellers", "alb", "sonnet"]
+    f.link(rds, app, a_final, "resume", color=GREEN, style="dashed")
+    f.link(secrets, app, a_keys, "env at start", style="dotted")
+    f.link(role, app, a_keys, "temporary credentials", style="dotted")
+    f.link(app, logs, a_logs, "logs · guardrail blocks", style="dotted")
+    f.link(gh, gha, a_ship, "push / PR")
+    f.link(gha, ecr, a_ship, "image")
+    f.link(ecr, app, a_ship, "pull on deploy", style="dashed")
+    f.link(dev, haiku, a_evals, "run_evals.py", style="dashed")
+    f.link(dev, sonnet, a_evals, "e2e + judge", style="dashed")
+
+
+# =========================================================================== #
+# 2. THE AGENT WORKFLOW (the LangGraph graph in backend.py).
+#
+# supervisor (guardrail, then routing) -> selected specialists in fixed order -> itinerary ->
+# interrupt for a human -> final agent -> output check. Feedback goes back through the guardrail.
+# =========================================================================== #
+f = Flow("workflow", "tripmate-02-workflow", "Agent workflow: the LangGraph graph")
+w_in = f.step("A request enters the graph")
+w_guard = f.step("The guardrail decides first")
+w_block = f.step("Anything that isn't travel stops here")
+w_route = f.step("The supervisor picks only the agents needed")
+w_spec = f.step("Specialists run in a fixed order")
+w_draft = f.step("The itinerary agent writes a draft")
+w_pause = f.step("The graph pauses for a person")
+w_review = f.step("Approve, or send feedback")
+w_out = f.step("The final plan is checked on the way out")
+with diagram(f, direction="TB", ranksep="0.7", nodesep="0.8", pad="1.2"):
+    start = StartEnd("Trip request\n/api/travel", nodeid="wf_start")
+    guard = Decision("Input guardrail\nrules · Bedrock Guardrails · classifier", nodeid="wf_guard")
+    blocked = Action("Blocked\nsafe message, no tools run", nodeid="wf_blocked")
+    route = Decision("Supervisor routing\nHaiku picks agents + constraints", nodeid="wf_route")
+    with Cluster("Specialists  ·  only the selected ones run"):
+        flight = Action("Flight agent\nAviationStack MCP + Haiku", nodeid="wf_flight")
+        hotel = Action("Hotel agent\nTavily MCP, no model call", nodeid="wf_hotel")
+        weather = Action("Weather agent\nweather MCP", nodeid="wf_weather")
+        budget = Action("Budget agent\nHaiku", nodeid="wf_budget")
+    itin = Action("Itinerary agent\nSonnet writes the draft", nodeid="wf_itinerary")
+    human = ManualInput("Human approval\nLangGraph interrupt()", nodeid="wf_human")
+    ckpt = Postgresql("Checkpointer\nmemory or Postgres", nodeid="wf_checkpointer")
+    fb = Decision("Feedback guardrail\nrevisions only", nodeid="wf_feedback")
+    final = Action("Final agent\nSonnet polishes or revises", nodeid="wf_final")
+    out = Inspection("Output check\nredact secrets · Bedrock Guardrails", nodeid="wf_output")
+    end = StartEnd("Final plan", nodeid="wf_end")
+
+    f.link(start, guard, w_in)
+    f.link(guard, route, w_guard, "travel", color=GREEN)
+    f.link(guard, blocked, w_block, "off-topic · harmful · injection · can't decide", color=RED)
+    f.link(route, flight, w_route, "selected agents, in order")
+    f.link(flight, hotel, w_spec)
+    f.link(hotel, weather, w_spec)
+    f.link(weather, budget, w_spec)
+    f.link(budget, itin, w_spec)
+    f.link(itin, human, w_draft, "draft")
+    f.link(human, ckpt, w_pause, "state saved", style="dotted")
+    f.link(human, final, w_review, "approve", color=GREEN)
+    f.link(human, fb, w_review, "revise + feedback", style="dashed")
+    f.link(fb, final, w_review, "passes", color=GREEN)
+    f.link(fb, blocked, w_review, "blocked", color=RED, style="dashed")
+    f.link(final, out, w_out)
+    f.link(out, end, w_out, color=GREEN)
+
+
+# =========================================================================== #
+# 3. END TO END: ONE TRIP REQUEST, FROM THE BROWSER TO THE FINAL PLAN.
+#
+# The real runtime path, whatever the host (laptop, Docker or ECS Fargate): FastAPI -> graph ->
+# Bedrock (Haiku, Sonnet) and three MCP tools -> checkpointer -> draft back -> approve -> final.
+# =========================================================================== #
+f = Flow("e2e", "tripmate-03-e2e", "End to end: one trip request, from the browser to the final plan")
+e_req = f.step("The traveller sends a request")
+e_graph = f.step("The graph starts a run")
+e_guard = f.step("Guardrail check on Haiku")
+e_route = f.step("The supervisor routes on Haiku")
+e_hotel = f.step("The hotel agent searches Tavily")
+e_weather = f.step("The weather agent asks its own MCP server")
+e_flight = f.step("The flight agent queries AviationStack")
+e_budget = f.step("The budget agent checks the cost")
+e_itin = f.step("Sonnet writes the draft itinerary")
+e_pause = f.step("The run pauses and the draft goes back")
+e_resume = f.step("The traveller approves and the run resumes")
+e_final = f.step("Sonnet writes the final plan, which is checked and returned")
+with diagram(f, ranksep="1.2"):
+    trav = Users("Traveller\nweb UI", nodeid="e_traveller")
+    with Cluster("TripMate app  ·  laptop, Docker or ECS Fargate"):
+        api = Fastapi("FastAPI\n/api/travel · /approve", nodeid="e_api")
+        graph = Python("LangGraph graph\nbackend.py", nodeid="e_graph")
+        wserver = Python("Weather MCP server\nstdio · our own code", nodeid="e_weather_mcp")
+        aserver = Python("AviationStack MCP 1.8.1\nstdio · pinned", nodeid="e_aviation_mcp")
+    ck = Postgresql("Checkpointer\nmemory, or RDS Postgres", nodeid="e_checkpointer")
+    with Cluster("Amazon Bedrock  ·  us-east-1"):
+        e_haiku = Bedrock("Claude Haiku 4.5\nfast tier", nodeid="haiku")
+        e_sonnet = Bedrock("Claude Sonnet 4.6\nsmart tier", nodeid="sonnet")
+    with Cluster("Third-party APIs  (internet)"):
+        e_tavily = Internet("Tavily MCP server\nmcp.tavily.com", nodeid="tavily")
+        e_owm = Internet("OpenWeatherMap API", nodeid="openweather")
+        e_av = Internet("AviationStack API", nodeid="aviationstack_api")
+
+    f.link(trav, api, e_req, "POST /api/travel")
+    f.link(api, graph, e_graph, "run_travel_agent()")
+    f.link(graph, e_haiku, e_guard, "classify · route · specialists")
+    f.steps[e_route - 1]["n"] += ["e_graph", "haiku"]
+    f.link(graph, e_tavily, e_hotel, "tavily_search · Bearer header", color=RED)
+    f.link(graph, wserver, e_weather, "stdio")
+    f.link(wserver, e_owm, e_weather, "HTTPS", color=RED)
+    f.link(graph, aserver, e_flight, "stdio")
+    f.link(aserver, e_av, e_flight, "HTTPS", color=RED)
+    f.steps[e_budget - 1]["n"] += ["e_graph", "haiku"]
+    f.link(graph, e_sonnet, e_itin, "draft · final plan")
+    f.link(graph, ck, e_pause, "checkpoint at interrupt()")
+    f.link(api, trav, e_pause, "draft + thread_id", style="dashed")
+    f.steps[e_resume - 1]["n"] += ["e_traveller", "e_api", "e_graph"]
+    f.link(ck, graph, e_resume, "resume from checkpoint", style="dashed")
+    f.steps[e_final - 1]["n"] += ["e_graph", "sonnet", "e_api", "e_traveller"]
+
+
+# =========================================================================== #
+# 4. THE GUARDRAIL, LAYER BY LAYER (guardrails.py).
+#
+# Input: rules -> optional Bedrock Guardrails -> Haiku classifier with one retry; anything that
+# can't decide fails closed. Tool output is wrapped as untrusted data. Output: redact, then optional
+# Bedrock Guardrails on the answer.
+# =========================================================================== #
+f = Flow("guardrail", "tripmate-04-guardrail", "The guardrail, layer by layer")
+g_rules = f.step("Layer 1: cheap rules first")
+g_managed = f.step("Layer 2: managed filters, if configured")
+g_clf = f.step("Layer 3: the classifier judges intent")
+g_fail = f.step("If it can't decide, it blocks")
+g_tools = f.step("Tool and web results are fenced off")
+g_out = f.step("The answer is checked on the way out")
+with diagram(f, ranksep="1.0"):
+    text = InputOutput("User request\nor revision feedback", nodeid="g_text")
+    rules = Decision("Layer 1 · rules\nempty · too long · injection phrases", nodeid="g_rules")
+    g_bg = Bedrock("Layer 2 · Bedrock Guardrails\nApplyGuardrail, optional", nodeid="bedrock_guardrails")
+    clf = Bedrock("Layer 3 · classifier\nClaude Haiku 4.5", nodeid="g_classifier")
+    retry = Delay("One retry", nodeid="g_retry")
+    failc = Action("Fail closed\nerror · bad JSON · unknown label · outage", nodeid="g_fail_closed")
+    allow = Action("Allowed\non to the supervisor", nodeid="g_allowed")
+    block = Action("Blocked\nsafe message per category", nodeid="g_blocked")
+    tools = Internet("Tool and web results", nodeid="g_tool_results")
+    wrap = Preparation("untrusted() wrapper\n<tool_data> + system note", nodeid="g_untrusted")
+    prompts = Action("Agent prompts", nodeid="g_agent_prompts")
+    finalt = Document("Final plan text", nodeid="g_final_text")
+    redact = Inspection("Redact secrets\nAWS keys · API keys · private keys", nodeid="g_redact")
+    bgo = Bedrock("Bedrock Guardrails\nOUTPUT, optional", nodeid="g_bedrock_output")
+    shown = StartEnd("Shown to the traveller", nodeid="g_shown")
+    withheld = Action("Withheld\nsafe message", nodeid="g_withheld")
+
+    f.link(text, rules, g_rules)
+    f.link(rules, block, g_rules, "injection phrase · too long", color=RED)
+    f.link(rules, g_bg, g_managed, "passed")
+    f.link(g_bg, block, g_managed, "intervened", color=RED)
+    f.link(g_bg, clf, g_clf, "passed, or not configured")
+    f.link(clf, allow, g_clf, "travel", color=GREEN)
+    f.link(clf, block, g_clf, "off_topic · harmful · prompt_injection", color=RED)
+    f.link(clf, retry, g_fail, "unreadable reply", style="dashed")
+    f.link(retry, failc, g_fail, "still no answer", color=RED)
+    f.link(g_bg, failc, g_fail, "unreachable", color=RED, style="dashed")
+    f.link(failc, block, g_fail, color=RED)
+    f.link(tools, wrap, g_tools)
+    f.link(wrap, prompts, g_tools, "as data, never as orders")
+    f.link(finalt, redact, g_out)
+    f.link(redact, bgo, g_out)
+    f.link(bgo, shown, g_out, "passed", color=GREEN)
+    f.link(bgo, withheld, g_out, "intervened or unreachable", color=RED)
+
+
+# =========================================================================== #
+# 5. IDENTITY, SECRETS AND TRUST BOUNDARIES.
+#
+# Local: a dedicated IAM user behind the AWS profile `tripmate`. AWS: a task role with the same
+# policy and no keys. The policy allows two inference profiles and their models only through them.
+# Tool keys: .env locally, Secrets Manager in AWS; each MCP subprocess gets only its own key.
+# =========================================================================== #
+f = Flow("identity", "tripmate-05-identity", "Identity, secrets and trust boundaries")
+i_local = f.step("Locally: a dedicated IAM user")
+i_aws = f.step("In AWS: a task role, with no keys at all")
+i_models = f.step("Two models only, and only through their profiles")
+i_keys = f.step("Tool keys: .env locally, Secrets Manager in AWS")
+i_mcp = f.step("Each MCP server gets only its own key")
+i_header = f.step("Keys never travel in URLs")
+i_errors = f.step("Errors and the image give nothing away")
+with diagram(f, ranksep="1.1"):
+    i_dev = User("Developer laptop", nodeid="i_developer")
+    profile = IAM("AWS profile 'tripmate'\nIAM user tripmate-bedrock", nodeid="i_iam_user")
+    policy = IdentityAndAccessManagementIamPermissions("Policy bedrock-invoke\n2 inference profiles", nodeid="i_policy")
+    i_role = IAMRole("ECS task role  (designed)\nsame policy, no keys", nodeid="task_role")
+    exrole = IAMRole("Task execution role  (designed)\npull image · read secrets", nodeid="i_exec_role")
+    with Cluster("Amazon Bedrock"):
+        i_haiku = Bedrock("Claude Haiku 4.5", nodeid="haiku")
+        i_sonnet = Bedrock("Claude Sonnet 4.6", nodeid="sonnet")
+    envf = Document("Local .env\ngit- and docker-ignored", nodeid="i_envfile")
+    i_secrets = SecretsManager("Secrets Manager  (designed)", nodeid="secrets")
+    with Cluster("TripMate app"):
+        i_app = Python("app + graph", nodeid="i_app")
+        i_mcpa = Python("AviationStack MCP\nsubprocess", nodeid="i_mcp_aviation")
+        i_mcpw = Python("Weather MCP\nsubprocess", nodeid="i_mcp_weather")
+    i_tav = Internet("Tavily", nodeid="tavily")
+    callers = Users("API callers", nodeid="i_callers")
+
+    f.link(i_dev, profile, i_local, "aws configure --profile tripmate")
+    f.link(profile, policy, i_local, "attached", style="dotted")
+    f.link(i_role, policy, i_aws, "same policy", style="dotted")
+    f.link(policy, i_haiku, i_models, "InvokeModel", color=GREEN)
+    f.link(policy, i_sonnet, i_models, "InvokeModel", color=GREEN)
+    f.link(envf, i_app, i_keys, "load_dotenv", style="dotted")
+    f.link(exrole, i_secrets, i_keys, "GetSecretValue", style="dotted")
+    f.link(i_secrets, i_app, i_keys, "env at task start", style="dotted")
+    f.link(i_app, i_mcpa, i_mcp, "allowlisted env + its key")
+    f.link(i_app, i_mcpw, i_mcp, "allowlisted env + its key")
+    f.link(i_app, i_tav, i_header, "Authorization: Bearer", color=RED)
+    f.link(i_app, callers, i_errors, "errors: reference ID only", style="dashed")
+
+
+# =========================================================================== #
+# 6. TESTS, EVALS AND DELIVERY.
+#
+# pytest runs offline (fake model, fake MCP). run_evals.py runs live against Bedrock and writes
+# reports; --gate turns thresholds into an exit code. CI and deployment are designed, not built.
+# =========================================================================== #
+f = Flow("quality", "tripmate-06-quality", "Tests, evals and delivery")
+q_tests = f.step("Offline tests on every change")
+q_evals = f.step("Live evals against Bedrock")
+q_reports = f.step("Reports with accuracy, latency and cost")
+q_gate = f.step("The gate turns metrics into pass or fail")
+q_ci = f.step("CI on every pull request (designed)")
+q_ship = f.step("Build and ship (designed)")
+with diagram(f, ranksep="1.1"):
+    q_dev = User("Developer", nodeid="q_developer")
+    pytest_n = Python("pytest · 63 tests\nfake model + fake MCP, offline", nodeid="q_pytest")
+    evals = Python("run_evals.py\nguardrail 27 · routing 12 · e2e 4", nodeid="q_evals")
+    with Cluster("Amazon Bedrock"):
+        q_haiku = Bedrock("Claude Haiku 4.5\nthe app's calls", nodeid="haiku")
+        q_sonnet = Bedrock("Claude Sonnet 4.6\napp + judge", nodeid="sonnet")
+    reports = MultipleDocuments("Reports\nevals/results/*.json + .md", nodeid="q_reports")
+    gate = Decision("--gate\nthresholds, exit 1 on a miss", nodeid="q_gate")
+    q_gh = Github("GitHub  ·  main", nodeid="github")
+    q_gha = GithubActions("GitHub Actions  (designed)", nodeid="gha")
+    q_ecr = ECR("ECR  (designed)", nodeid="ecr")
+    q_ecs = Fargate("ECS Fargate  (designed)", nodeid="q_ecs")
+
+    f.link(q_dev, pytest_n, q_tests, "pytest -q, about 1 s")
+    f.link(q_dev, evals, q_evals, "--suite all")
+    f.link(evals, q_haiku, q_evals, "guardrail · routing · e2e")
+    f.link(evals, q_sonnet, q_evals, "e2e + judge")
+    f.link(evals, reports, q_reports)
+    f.link(evals, gate, q_gate, "--gate", style="dotted")
+    f.link(q_dev, q_gh, q_ci, "push / PR")
+    f.link(q_gh, q_gha, q_ci, "workflow")
+    f.link(q_gha, pytest_n, q_ci, "every PR", style="dashed")
+    f.link(q_gha, evals, q_ci, "--dry-run per PR · nightly live --gate", style="dashed")
+    f.link(q_gha, q_ecr, q_ship, "docker build + push")
+    f.link(q_ecr, q_ecs, q_ship, "deploy")
+
+
+(HERE / "flows.json").write_text(json.dumps(
+    [{"key": fl.key, "file": fl.file, "title": fl.title, "steps": fl.steps} for fl in REGISTRY],
+    indent=1), encoding="utf-8")
+print("rendered", len(REGISTRY), "diagrams to", OUT)
