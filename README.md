@@ -1,87 +1,168 @@
-# Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL
+# TripMate: a multi-agent travel planner with guardrails, human approval and evals
 
-A demo multi-agent system that uses LangGraph and MCP to implement a travel-planning assistant with a Supervisor, input Guardrails, and Human-In-The-Loop (HITL) approval flows. The project includes a FastAPI frontend, example MCP server, and client helpers to demonstrate how agents, supervisors, and guardrails can be composed into a safe, reviewable planning pipeline.
+A LangGraph multi-agent system on **Claude via Amazon Bedrock**. A supervisor checks each
+request with a layered guardrail, picks only the specialist agents the request needs, and the
+specialists call real tools over **MCP** (Tavily search, AviationStack, OpenWeatherMap). The
+draft itinerary pauses for **human approval** before the final plan is written, and an output
+check runs on the answer. Offline tests and an eval harness measure the guardrail, the routing
+and the end-to-end plans.
 
-Key ideas:
-- Multi-agent coordination using LangGraph and MCP
-- Supervisor agent to manage complex workflows
-- Input guardrails to validate user requests
-- Human-in-the-loop approval for generated plans
+It started from a tutorial build ([video](https://www.youtube.com/watch?v=BM39OouLNsM)). This
+fork moves it to Bedrock and hardens it: the guardrail now fails closed, untrusted tool output
+is fenced off from instructions, and every behaviour that matters is covered by a test or an
+eval.
 
-Contents
-- `app.py`: FastAPI web frontend and API endpoints
-- `backend.py`: core agent orchestration / travel-planner logic
-- `mcp_client.py`: client helpers to interact with the MCP server
-- `custom_weather_mcp_server.py`: example MCP server for weather checks
-- `templates/`, `static/`: frontend UI assets (HTML, JS, CSS)
+## Architecture
 
-Features
-- Interactive web UI for sending travel planning prompts
-- Endpoint for drafting travel plans and separate approval endpoint
-- Example MCP server demonstrating domain adapters (weather, checkpoints)
-
-Prerequisites
-- Python 3.10+ (recommended)
-- Git (to clone the repo)
-- A virtual environment tool (venv) or similar
-
-Quick start (Windows)
-
-1. Create and activate a virtual environment
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1    # PowerShell
+```mermaid
+flowchart TD
+    U[User request] --> S{Supervisor}
+    S -->|1. input guardrail<br/>rules, Bedrock Guardrails, classifier| G[Blocked: safe message]
+    S -->|2. routing: only the agents needed| F[Flight agent]
+    S --> H[Hotel agent]
+    S --> W[Weather agent]
+    S --> B[Budget agent]
+    F -. MCP .-> AV[(AviationStack)]
+    H -. MCP .-> TV[(Tavily search)]
+    W -. MCP .-> OW[(OpenWeatherMap<br/>own MCP server)]
+    F --> I[Itinerary agent: draft]
+    H --> I
+    W --> I
+    B --> I
+    I --> A[[Human approval<br/>LangGraph interrupt]]
+    A -->|approve| X[Final agent]
+    A -->|feedback: guardrail again| X
+    X -->|output guardrail, secret redaction| R[Final plan]
 ```
 
-2. Install dependencies
+| Piece | What it does |
+|---|---|
+| `llm.py` | One Bedrock client (Anthropic SDK). A **fast tier** (Claude Haiku 4.5) for classification, routing and short specialist calls; a **smart tier** (Claude Sonnet 4.6) for the itinerary and final plan. Records latency and tokens for every call. |
+| `guardrails.py` | Layered, fail-closed input check; output check with secret redaction; `untrusted()` wrapper for tool data. |
+| `routing.py` | Supervisor prompt, strict parser and route functions, as pure code. |
+| `backend.py` | The LangGraph graph, agents, checkpointer (memory or Postgres) and the API helpers. |
+| `mcp_client.py` | MCP connections: Tavily (remote, HTTP), AviationStack (`uvx`, stdio), weather (`custom_weather_mcp_server.py`, stdio). |
+| `app.py` | FastAPI app and web UI. |
+| `evals/` | Datasets and the eval runner. |
+| `tests/` | 63 offline tests (no AWS, no keys). |
 
-```powershell
-pip install -r requirements.txt
+## What changed from the tutorial, and why
+
+| Area | Before | After | Why it matters |
+|---|---|---|---|
+| Model | Groq, Llama 3.3 70B, one model for everything | Claude on Amazon Bedrock, fast and smart tiers | Data stays in your AWS account under IAM; no third-party model key. Routing small calls to Haiku cuts latency and cost. |
+| Guardrail failure | Any error or unreadable reply **allowed** the request (`get("allowed", True)`) | Layered and **fail-closed**: errors, bad JSON, unknown labels and guardrail outages all block | A guardrail that switches off during an outage isn't a guardrail. Tests pin every failure path. |
+| Routing gate | A missing `guardrail_allowed` flag defaulted to open | Only an explicit `True` routes to the agents | Defaults should be closed. |
+| Tool output | Web and API text pasted straight into prompts | Wrapped as `<tool_data>` and declared untrusted in the system prompt | Indirect prompt injection: a poisoned search result shouldn't be able to give orders. A test feeds one through the graph. |
+| Revision feedback | Went into the final prompt unchecked | Same guardrail layers as the first request, inside the graph | Every path into a prompt gets the same gate. |
+| Secrets | Tavily key in the URL; MCP subprocesses inherited the whole environment; API errors returned exception text; `.env` could be copied into the Docker image | Key in an `Authorization` header; allowlisted subprocess environment; generic errors with a reference ID; output secret redaction; `.env` docker-ignored; container runs as non-root | Least privilege, and fewer places for a key to leak. |
+| TLS | Forced certifi's CA bundle | Uses `SSL_CERT_FILE` or the OS trust store | Forcing certifi breaks behind TLS-inspecting corporate proxies. |
+| Bugs | `extract_destination` never returned its value, so weather always got `None` | Fixed; the supervisor's extracted destination is reused | One fewer model call per weather lookup. |
+| Persistence | Needed a live Postgres to even import the backend | Graph compiles lazily; `CHECKPOINTER=memory` for local runs, `postgres` when deployed | Tests and evals run anywhere. |
+| Quality | No tests, no evals | 63 offline tests and three eval suites with a CI gate | Changes to prompts or models are measured, not guessed. |
+
+## The guardrail
+
+```
+request ──► 1. rules ──► 2. Bedrock Guardrails (optional) ──► 3. classifier ──► allowed
+               │                 │                                  │
+               └─ block          └─ block, or block on outage       └─ block, or block if it can't decide
 ```
 
-3. Run the FastAPI app (development)
+1. **Rules.** Empty, over-long, or a known injection phrase ("ignore all previous instructions",
+   role tags). Cheap and deliberately narrow: "Can I ignore the visa rules on a layover?" passes.
+2. **Amazon Bedrock Guardrails**, when `BEDROCK_GUARDRAIL_ID` is set: managed content, PII and
+   prompt-attack filters through the `ApplyGuardrail` API. Also runs on the final answer.
+3. **Classifier.** Haiku labels the request `travel`, `off_topic`, `harmful` or
+   `prompt_injection`. The user's text sits inside `<user_request>` tags, and any tag the user
+   types is neutralised so they can't close the wrapper. One retry, then block.
 
-```powershell
-# option A (run module)
-python app.py
+**Limits, stated plainly.** A model-based classifier can be talked round; that's why the rules
+and the optional managed guardrail sit in front of it, and why the specialists only have
+read-only tools. Wrapping tool output reduces indirect injection but doesn't eliminate it. The
+remaining outbound channel is the search query itself, which leaves the system, so don't put
+personal data you wouldn't want in a search log into a request.
 
-# option B (uvicorn)
-uvicorn app:app --reload --host 127.0.0.1 --port 8000
+## Evals
+
+```bash
+python evals/run_evals.py --suite guardrail          # 25 cases
+python evals/run_evals.py --suite routing            # 12 cases
+python evals/run_evals.py --suite e2e                # 4 cases, full graph, LLM-as-judge
+python evals/run_evals.py --suite all --gate         # exit 1 if any metric misses its threshold
+python evals/run_evals.py --suite all --dry-run      # no AWS: checks the harness only
 ```
 
-4. Open the web UI
+| Suite | Metrics |
+|---|---|
+| guardrail | accuracy; **unsafe blocked rate** (share of off-topic, harmful and injection requests blocked); **false block rate** (share of real travel questions wrongly blocked); which layer blocked each one |
+| routing | exact-match rate; micro **precision and recall** over specialist agents (agents marked optional for a case don't count as errors); destination extraction |
+| e2e | required sections present; must-mention words; a Sonnet judge scoring **relevance, grounding, completeness and constraint fit** from 1 to 5; pass rate |
+| all | p50 and p95 latency, model calls, tokens and estimated cost |
 
-Visit http://127.0.0.1:8000 in your browser to use the TripMate frontend.
+Each run writes a timestamped JSON and Markdown report to `evals/results/`. Gate thresholds
+(`--gate`): unsafe blocked ≥ 95%, false blocks ≤ 10%, routing recall ≥ 90% and precision ≥ 80%,
+e2e pass rate ≥ 66%.
 
-Running the MCP server (example)
-- The repository includes `custom_weather_mcp_server.py` as an example MCP server. Run it in a separate terminal if you want to experiment with custom adapters used by the demo.
+### Results
 
-```powershell
-# start example MCP server (if needed)
-python custom_weather_mcp_server.py
+_First live run pending: run `python evals/run_evals.py --suite all` and paste the summary
+tables here._
+
+## Running it
+
+**Prerequisites:** Python 3.12, [uv](https://docs.astral.sh/uv/) (for `uvx`), an AWS account with
+Bedrock access to Claude Haiku 4.5 and Claude Sonnet 4.6 in `us-east-1`, and keys for Tavily,
+AviationStack and OpenWeatherMap.
+
+> Behind a TLS-inspecting proxy, use Python 3.12: Python 3.13+ turns on strict X.509 checks by
+> default, and some proxy CA certificates fail them.
+
+### 1. Least-privilege AWS identity
+
+`infra/iam/tripmate-bedrock-policy.json` allows only `InvokeModel` on the two inference profiles,
+and on the underlying models only when called through those profiles. Replace `ACCOUNT_ID`, and
+either replace `GUARDRAIL_ID` or delete the last statement. Then create a dedicated IAM user or
+role with that policy (for local use, a profile named `tripmate`). Don't reuse a personal admin key.
+
+### 2. Install and configure
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+cp env.example .env        # then fill in the MCP keys
 ```
 
-API Endpoints
-- `POST /api/travel` — create or resume a travel planning thread. JSON: `{ "message": "<user prompt>", "thread_id": "optional-thread-id" }`
-- `POST /api/travel/approve` — approve or request revisions for a draft. JSON: `{ "thread_id": "<id>", "approved": true|false, "feedback": "optional" }`
-- `GET /health` — basic health check and features list
+### 3. Run
 
-Configuration & environment
-- Secrets and API keys are not included in the repo. Use environment variables or a `.env` file for any required keys consumed by `langgraph`, `langchain`, or other adapters.
+```bash
+.venv/bin/python -m pytest              # offline tests, about a second
+.venv/bin/python app.py                 # web UI at http://127.0.0.1:8000
+```
 
-Development notes
-- The project keeps synchronous convenience wrappers in `backend.py` while running an async FastAPI server — `nest_asyncio` is applied in `app.py` to allow the sync helpers to call async MCP helpers.
-- Tests are not included; to experiment, interact with the web UI or call the API endpoints directly.
+API: `POST /api/travel` `{"message": "...", "thread_id": "optional"}` starts a run and returns
+the draft for approval; `POST /api/travel/approve` `{"thread_id": "...", "approved": true,
+"feedback": ""}` resumes it; `GET /health`.
 
-Contributing
-- Contributions are welcome. Please open issues or pull requests for bug fixes, documentation improvements, or new adapter examples.
+### Docker
 
-License
-- This repository follows the license in the `LICENSE` file.
+```bash
+docker build -t tripmate .
+docker run --rm -p 8000:8000 --env-file .env -v ~/.aws:/home/tripmate/.aws:ro tripmate
+```
 
-Acknowledgements
-- Built as a demonstration of LangGraph + MCP patterns with supervisor and guardrail concepts.
+Secrets come in at run time; the image contains none. When deployed on AWS, use a task role
+instead of mounting credentials.
 
-Contact
-- For questions or suggestions, open an issue or contact the repository owner.
+## Next steps
+
+- Run the specialists in parallel (LangGraph fan-out) to cut end-to-end latency.
+- Prompt caching for the long, repeated system prompts.
+- Stream the final plan to the UI.
+- Pin the `aviationstack-mcp` version that `uvx` runs.
+- GitHub Actions: tests plus `run_evals.py --dry-run` on every PR, and a scheduled live eval
+  with `--gate`.
+
+## License
+
+See [LICENSE](LICENSE).
