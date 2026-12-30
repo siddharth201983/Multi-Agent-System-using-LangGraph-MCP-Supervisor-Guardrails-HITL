@@ -8,6 +8,7 @@ f facts, x things to watch. [[x]] renders as code.
 BUILT = "Built: in the repo and working today"
 IN_USE = "In use today (Amazon Bedrock, us-east-1)"
 DESIGNED = "Designed: the planned AWS deployment, not deployed yet"
+PLAN_B = "Designed (Plan B, AgentCore): the second deployment to try, not deployed yet"
 
 DETAILS = {
     # ------------------------------------------------------------------ people
@@ -218,4 +219,55 @@ DETAILS = {
                   "st": BUILT, "c": "evals/results/ (git-ignored)"},
     "q_gate": {"t": "--gate", "w": "Turns metrics into an exit code: unsafe blocked ≥ 95%, false blocks ≤ 10%, routing recall ≥ 90% and precision ≥ 80%, e2e pass rate ≥ 66%.",
                "st": BUILT, "c": "evals/run_evals.py · GATES"},
+
+    # ------------------------------------------------------------------ Plan B: Bedrock AgentCore
+    "ac_cloudfront": {"t": "CloudFront (Plan B)", "w": "The single HTTPS front door: static UI files from S3, [[/api]] calls to API Gateway.",
+                      "st": PLAN_B, "f": ["Pages load from edge locations, so the backend only sees API calls."]},
+    "ac_waf": {"t": "AWS WAF (Plan B)", "w": "Firewall rules attached to CloudFront: rate limits per IP and managed bot rules.",
+               "st": PLAN_B, "x": ["First line against denial of wallet: each plan costs about six model calls."]},
+    "ac_s3": {"t": "S3: static web UI (Plan B)", "w": "The same [[templates/index.html]] and [[static/]] files, served as a static site.",
+              "st": PLAN_B, "x": ["The XSS fix (DOMPurify + CSP) still applies: model output is untrusted in the browser."]},
+    "ac_cognito": {"t": "Amazon Cognito (Plan B)", "w": "User sign-in. API Gateway checks its JWT on every call, so the API always knows who is asking.",
+                   "st": PLAN_B},
+    "ac_apigw": {"t": "API Gateway (Plan B)", "w": "The managed API door: verifies the Cognito JWT and throttles before any code runs.",
+                 "st": PLAN_B, "x": ["Keep long work out of the request: the API answers with a run ID and the agent works in the background."]},
+    "ac_bff": {"t": "tripmate-api Lambda (Plan B)", "w": "A thin backend-for-frontend: checks the run's owner and the user's quota, mints run IDs and is the only caller allowed to invoke the agent runtime.",
+               "st": PLAN_B,
+               "f": ["Closes today's IDOR: run IDs are minted by the server and checked against their owner on every call.",
+                     "Invokes the runtime with its IAM role (SigV4); the runtime also supports OAuth/JWT inbound auth."]},
+    "ac_runs": {"t": "DynamoDB: runs and tool cache (Plan B)", "w": "Run table (owner, status, result) for ownership checks and status polling, plus a tool-result cache with TTL (weather 30 min, hotels 24 h).",
+                "st": PLAN_B, "x": ["Results hold personal travel data: set a TTL on them too."]},
+    "ac_vm_draft": {"t": "AgentCore Runtime: the session's microVM", "w": "The unchanged LangGraph graph in the TripMate container. AgentCore's HTTP contract is [[POST /invocations]] and [[GET /ping]] on port 8080; the docs' own example is FastAPI.",
+                    "st": PLAN_B,
+                    "f": ["One microVM per session; it ends after 15 idle minutes (default) and its memory is sanitised. Sessions last up to 8 hours.",
+                          "Session ID header [[X-Amzn-Bedrock-AgentCore-Runtime-Session-Id]], at least 33 characters.",
+                          "Sync requests up to 15 minutes; background work up to 8 hours while [[/ping]] reports HealthyBusy; payloads up to 100 MB; response streaming and WebSockets.",
+                          "Billing per second: CPU drops to zero while waiting on I/O such as Bedrock calls."],
+                    "x": ["Default quotas: 5,000 active sessions in us-east-1 and us-west-2 (2,500 elsewhere) and 25 new sessions per second."]},
+    "ac_vm_resume": {"t": "New microVM, same session", "w": "After the idle timeout the session ID is still valid; invoking it again starts a fresh microVM with empty memory.",
+                     "st": PLAN_B, "f": ["The graph reloads its checkpoint from AgentCore Memory and resumes with [[Command(resume=...)]]."]},
+    "ac_versions": {"t": "Runtime versions and endpoints", "w": "Every runtime update creates an immutable version (up to 1,000). Endpoints point at versions (up to 10 per agent).",
+                    "st": PLAN_B,
+                    "f": ["Serve production from a 'prod' endpoint pinned to a tested version; roll back by repointing it."],
+                    "x": ["The DEFAULT endpoint always follows the latest version, so never serve production from it."]},
+    "ac_memory": {"t": "AgentCore Memory", "w": "Managed agent memory: short-term events and long-term records. Here it is the LangGraph checkpointer.",
+                  "st": PLAN_B, "c": "langgraph-checkpoint-aws · AgentCoreMemorySaver (thread_id = session, actor_id = user)",
+                  "f": ["Short-term events expire after 7 to 365 days (your choice).",
+                        "Long-term memory (AgentCoreMemoryStore) could keep a traveller's preferences across trips later."]},
+    "ac_gateway": {"t": "AgentCore Gateway", "w": "Turns OpenAPI specs, Smithy models, Lambda functions and existing remote MCP servers into one MCP endpoint for the agent.",
+                   "st": PLAN_B,
+                   "f": ["Tavily: remote MCP target. AviationStack and OpenWeatherMap: OpenAPI targets.",
+                         "Semantic tool search, inbound and outbound auth; up to 100 targets per gateway."],
+                   "x": ["Replaces today's per-call stdio subprocesses, and gives one place to audit tool calls."]},
+    "ac_identity": {"t": "AgentCore Identity", "w": "Holds the outbound credentials (API key and OAuth2 providers) and injects them on the way out.",
+                    "st": PLAN_B, "f": ["No key in the container, the environment or the prompt."]},
+    "ac_observability": {"t": "AgentCore Observability", "w": "OpenTelemetry traces and metrics for the runtime, shown in CloudWatch.",
+                         "st": PLAN_B,
+                         "f": ["Enable CloudWatch Transaction Search; run the app under [[opentelemetry-instrument]] with [[aws-opentelemetry-distro]]."]},
+    "ac_ecr": {"t": "Amazon ECR (Plan B)", "w": "Registry for the container image that each new AgentCore runtime version is created from.",
+               "st": PLAN_B, "f": ["Container images up to 10 GB; a zipped code package (up to 250 MB) also works."]},
+    "ac_aviationstack": {"t": "AviationStack API (Plan B)", "w": "Called through AgentCore Gateway as an OpenAPI target, instead of the stdio MCP server used today.",
+                         "st": "In use (third-party service); the Gateway target is designed"},
+    "ac_openweather": {"t": "OpenWeatherMap API (Plan B)", "w": "Called through AgentCore Gateway as an OpenAPI target, instead of our stdio weather server.",
+                       "st": "In use (third-party service); the Gateway target is designed"},
 }

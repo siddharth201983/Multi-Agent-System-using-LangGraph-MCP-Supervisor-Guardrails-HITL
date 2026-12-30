@@ -4,8 +4,10 @@ TripMate architecture diagrams, as code (mingrammer `diagrams`).
 
 Drawn from the code at main 69aa2d7 (30 Dec 2026). What exists today: the app (FastAPI + LangGraph),
 its MCP servers, Claude on Amazon Bedrock and the least-privilege IAM identity. It runs on a laptop
-or in Docker. The rest of the AWS picture (load balancer, ECS Fargate, RDS, Secrets Manager,
-CloudWatch, ECR, CI) is the DESIGNED production deployment, labelled "(designed)" on the diagrams.
+or in Docker. The rest of the AWS picture is DESIGNED, labelled "(designed)", in two plans to try one
+after the other: Plan A (diagram 1: load balancer, ECS Fargate, RDS, Secrets Manager, CloudWatch, ECR, CI)
+and Plan B (diagram 1b: the same app on Amazon Bedrock AgentCore, checked against the AgentCore docs on
+30 Dec 2026).
 
 Each diagram is also a FLOW: edges carry step numbers, and the steps (title and the edges they light
 up) are written to flows.json. What each step SAYS is in steps.py, matched by step title, so a step
@@ -19,13 +21,21 @@ import json
 import pathlib
 
 from diagrams import Cluster, Diagram, Edge
-from diagrams.aws.compute import ECR, Fargate
-from diagrams.aws.database import RDSPostgresqlInstance
+from diagrams.aws.compute import ECR, Fargate, Lambda
+from diagrams.aws.database import Dynamodb, RDSPostgresqlInstance
 from diagrams.aws.general import Users as AwsUsers
 from diagrams.aws.management import CloudwatchLogs
 from diagrams.aws.ml import Bedrock
-from diagrams.aws.network import ALB, Endpoint, NATGateway
-from diagrams.aws.security import IAM, IAMRole, IdentityAndAccessManagementIamPermissions, SecretsManager
+from diagrams.aws.network import ALB, APIGateway, CloudFront, Endpoint, NATGateway
+from diagrams.aws.security import (
+    IAM,
+    WAF,
+    Cognito,
+    IAMRole,
+    IdentityAndAccessManagementIamPermissions,
+    SecretsManager,
+)
+from diagrams.aws.storage import S3
 from diagrams.onprem.ci import GithubActions
 from diagrams.onprem.client import User, Users
 from diagrams.onprem.database import Postgresql
@@ -82,14 +92,14 @@ def diagram(flow, **extra):
 
 
 # =========================================================================== #
-# 1. THE FULL ARCHITECTURE ON ONE PAGE (AWS target deployment).
+# 1. PLAN A: THE FULL ARCHITECTURE ON ONE PAGE (ECS Fargate, the first deployment to try).
 #
 # Users reach an ALB; one ECS Fargate service runs the TripMate container, with the two stdio MCP
 # servers as subprocesses inside it. Bedrock is reached privately through a bedrock-runtime VPC
 # endpoint; third-party APIs go out through a NAT gateway. RDS holds paused runs. Secrets Manager,
 # the task role, CloudWatch and ECR around it; GitHub Actions ships the image; evals hit Bedrock.
 # =========================================================================== #
-f = Flow("full", "tripmate-01-full", "TripMate on AWS: the full architecture on one page")
+f = Flow("full", "tripmate-01-full", "Plan A: TripMate on AWS with ECS Fargate, the full architecture on one page")
 a_ask = f.step("A traveller asks for a trip")
 a_alb = f.step("The load balancer hands the request to the app")
 a_fast = f.step("Guardrail and routing run on the fast model")
@@ -158,6 +168,101 @@ with diagram(f, ranksep="1.1"):
     f.link(ecr, app, a_ship, "pull on deploy", style="dashed")
     f.link(dev, haiku, a_evals, "run_evals.py", style="dashed")
     f.link(dev, sonnet, a_evals, "e2e + judge", style="dashed")
+
+
+# =========================================================================== #
+# 1b. PLAN B: THE SAME APP ON AMAZON BEDROCK AGENTCORE (designed; the second deployment to try).
+#
+# The LangGraph code doesn't change. AgentCore Runtime runs the container (POST /invocations and GET /ping
+# on port 8080), one microVM per session, recycled after 15 idle minutes, so checkpoints live in AgentCore
+# Memory (AgentCoreMemorySaver). A thin API (API Gateway + Lambda + DynamoDB) owns login, ownership, quotas
+# and run IDs. Tools sit behind AgentCore Gateway (Tavily as a remote MCP target, AviationStack and
+# OpenWeatherMap as OpenAPI targets) with the keys in AgentCore Identity. diagrams 0.25.1 has no AgentCore
+# icon, so the AgentCore boxes use the Bedrock one.
+# =========================================================================== #
+f = Flow("agentcore", "tripmate-01b-agentcore", "Plan B: TripMate on Amazon Bedrock AgentCore (designed)")
+b_open = f.step("A traveller opens TripMate")
+b_auth = f.step("The thin API checks who is asking")
+b_start = f.step("The API records the run and starts a session")
+b_fast = f.step("Guardrail and routing run on the fast model")
+b_tools = f.step("Tools go through AgentCore Gateway")
+b_draft = f.step("Sonnet drafts the itinerary")
+b_pause = f.step("The run pauses and the checkpoint goes to AgentCore Memory")
+b_idle = f.step("Fifteen idle minutes: the microVM is recycled")
+b_resume = f.step("The traveller approves and a new microVM resumes")
+b_final = f.step("Sonnet writes the final plan")
+b_obs = f.step("Traces and alarms")
+b_ship = f.step("How new code gets there")
+b_evals = f.step("How quality is measured")
+with diagram(f, ranksep="1.0"):
+    users = AwsUsers("Travellers\nbrowser", nodeid="travellers")
+    dev = User("Developer\nlive evals", nodeid="developer")
+    with Cluster("AWS account  ·  Plan B (designed)"):
+        with Cluster("Edge"):
+            cdn = CloudFront("CloudFront\nHTTPS: UI + /api", nodeid="ac_cloudfront")
+            waf = WAF("AWS WAF\nrate rules · bad bots", nodeid="ac_waf")
+            ui = S3("S3\nstatic web UI", nodeid="ac_s3")
+        cog = Cognito("Cognito\nlogin (JWT)", nodeid="ac_cognito")
+        with Cluster("Thin API (BFF)"):
+            apigw = APIGateway("API Gateway\nJWT check · throttling", nodeid="ac_apigw")
+            bff = Lambda("tripmate-api Lambda\nowner check · quota · run_id", nodeid="ac_bff")
+            runs = Dynamodb("DynamoDB\nruns: owner · status · result\n+ tool cache (TTL)", nodeid="ac_runs")
+        with Cluster("Amazon Bedrock AgentCore"):
+            with Cluster("AgentCore Runtime  ·  TripMate LangGraph container"):
+                vm1 = Bedrock("Session microVM\nthe draft run", nodeid="ac_vm_draft")
+                vm2 = Bedrock("New microVM, same session\nresume after approval", nodeid="ac_vm_resume")
+                ver = Document("Versions + endpoints\nprod: pinned version\nDEFAULT: latest", nodeid="ac_versions")
+            mem = Bedrock("AgentCore Memory\nLangGraph checkpoints", nodeid="ac_memory")
+            gw = Bedrock("AgentCore Gateway\none MCP endpoint", nodeid="ac_gateway")
+            ident = Bedrock("AgentCore Identity\ntool API keys", nodeid="ac_identity")
+            obs = Bedrock("AgentCore Observability\nOpenTelemetry", nodeid="ac_observability")
+        with Cluster("Amazon Bedrock  (in use today)"):
+            haiku = Bedrock("Claude Haiku 4.5\nfast tier", nodeid="haiku")
+            sonnet = Bedrock("Claude Sonnet 4.6\nsmart tier", nodeid="sonnet")
+            bguard = Bedrock("Bedrock Guardrails\noptional layer", nodeid="bedrock_guardrails")
+        cw = CloudwatchLogs("CloudWatch\ntraces · logs · alarms", nodeid="cloudwatch")
+        ecr = ECR("ECR\ntripmate image", nodeid="ac_ecr")
+    with Cluster("Third-party APIs  (internet)"):
+        tav = Internet("Tavily MCP\nremote MCP target", nodeid="tavily")
+        av = Internet("AviationStack API\nOpenAPI target", nodeid="ac_aviationstack")
+        owm = Internet("OpenWeatherMap API\nOpenAPI target", nodeid="ac_openweather")
+    with Cluster("Delivery  (designed)"):
+        gh = Github("GitHub repo", nodeid="github")
+        gha = GithubActions("GitHub Actions\ntests · eval gate · build", nodeid="gha")
+
+    f.link(users, cdn, b_open, "HTTPS", color=RED)
+    f.link(cdn, ui, b_open, "UI files", color=GREEN)
+    f.link(waf, cdn, b_open, "attached", style="dotted")
+    f.link(cdn, apigw, b_auth, "/api", color=GREEN)
+    f.link(apigw, cog, b_auth, "verify JWT", style="dotted")
+    f.link(apigw, bff, b_start, color=GREEN)
+    f.link(bff, runs, b_start, "run_id + owner", color=GREEN)
+    f.link(bff, vm1, b_start, "InvokeAgentRuntime\nsession id = run_id", color=GREEN)
+    f.link(vm1, haiku, b_fast, "guardrail · routing", color=GREEN)
+    f.link(vm1, bguard, b_fast, "ApplyGuardrail", color=GREEN, style="dashed")
+    f.link(vm1, gw, b_tools, "MCP tool calls", color=GREEN)
+    f.link(gw, ident, b_tools, "API keys", style="dotted")
+    f.link(gw, tav, b_tools, color=RED)
+    f.link(gw, av, b_tools, color=RED)
+    f.link(gw, owm, b_tools, color=RED)
+    f.link(vm1, sonnet, b_draft, "draft", color=GREEN)
+    f.link(vm1, mem, b_pause, "checkpoint at interrupt()", color=GREEN)
+    f.link(vm1, runs, b_pause, "status: waiting for approval", style="dashed")
+    f.link(vm1, vm2, b_idle, "15 min idle: microVM ends, memory wiped", color=RED, style="dotted")
+    f.steps[b_resume - 1]["n"] += ["travellers", "ac_cloudfront", "ac_apigw"]
+    f.link(bff, vm2, b_resume, "same session id", color=GREEN)
+    f.link(mem, vm2, b_resume, "load checkpoint", color=GREEN, style="dashed")
+    f.link(vm2, sonnet, b_final, "final plan", color=GREEN)
+    f.link(vm2, runs, b_final, "result", style="dashed")
+    f.steps[b_final - 1]["n"] += ["travellers"]
+    f.link(vm1, obs, b_obs, "OTel traces", style="dotted")
+    f.link(obs, cw, b_obs, style="dotted")
+    f.link(gh, gha, b_ship, "push / PR")
+    f.link(gha, ecr, b_ship, "image")
+    f.link(ecr, ver, b_ship, "new immutable version")
+    f.link(ver, vm1, b_ship, "prod endpoint serves sessions", style="dashed")
+    f.link(dev, haiku, b_evals, "run_evals.py", style="dashed")
+    f.link(dev, sonnet, b_evals, "e2e + judge", style="dashed")
 
 
 # =========================================================================== #

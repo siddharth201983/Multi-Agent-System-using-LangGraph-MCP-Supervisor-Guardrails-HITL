@@ -37,20 +37,29 @@ flowchart TD
 
 ### Architecture diagrams (AWS icons, interactive)
 
-![TripMate on AWS: the full architecture](cloud/out/tripmate-01-full.png)
+Today TripMate runs on a laptop or in Docker; Amazon Bedrock and the IAM identity are the parts in AWS. The
+production deployment is **designed** (labelled "(designed)" in the diagrams) in two plans, to try one after the
+other and compare:
 
-The full picture on one page. Today TripMate runs on a laptop or in Docker; Amazon Bedrock and the IAM
-identity are the parts in AWS. The load balancer, ECS Fargate, RDS, Secrets Manager, CloudWatch and CI are the
-**designed** production deployment, labelled "(designed)" in the diagrams.
+- **Plan A, ECS Fargate:** the classic container shape. A load balancer, one Fargate service running the
+  container, RDS for paused runs, Secrets Manager, a NAT gateway to the tool APIs.
+- **Plan B, Amazon Bedrock AgentCore:** the same LangGraph code on AgentCore Runtime (one microVM per session),
+  checkpoints in AgentCore Memory, tools behind AgentCore Gateway with keys in AgentCore Identity, and a thin
+  API (API Gateway, Lambda, DynamoDB) for login, ownership and quotas.
 
-**[TRIPMATE-ARCHITECTURE.html](TRIPMATE-ARCHITECTURE.html)** is the interactive version: six diagrams with
+![Plan A: TripMate on AWS with ECS Fargate](cloud/out/tripmate-01-full.png)
+
+![Plan B: TripMate on Amazon Bedrock AgentCore](cloud/out/tripmate-01b-agentcore.png)
+
+**[TRIPMATE-ARCHITECTURE.html](TRIPMATE-ARCHITECTURE.html)** is the interactive version: seven diagrams with
 step-by-step playback, animated flows, and what/why/watch notes for every step. Click any box to see what it
 is, whether it's built, and where it's defined. Download it and open it in a browser (it's one self-contained
 file).
 
 | Diagram | Shows |
 |---|---|
-| [Full architecture](cloud/out/tripmate-01-full.png) | Everything on one page: ALB, ECS Fargate, Bedrock via a VPC endpoint, NAT to the tool APIs, RDS, secrets, logs, delivery and evals |
+| [Plan A: ECS Fargate](cloud/out/tripmate-01-full.png) | Everything on one page: ALB, ECS Fargate, Bedrock via a VPC endpoint, NAT to the tool APIs, RDS, secrets, logs, delivery and evals |
+| [Plan B: Bedrock AgentCore](cloud/out/tripmate-01b-agentcore.png) | The same app on AgentCore: CloudFront, Cognito, API Gateway + Lambda, a microVM per session, the checkpoint in AgentCore Memory surviving the 15-minute idle timeout, tools via Gateway, keys in Identity, versions and endpoints |
 | [Agent workflow](cloud/out/tripmate-02-workflow.png) | The LangGraph graph: guardrail, routing, specialists, draft, human approval, final plan |
 | [One request, end to end](cloud/out/tripmate-03-e2e.png) | A trip request as real traffic: Bedrock calls, three MCP tools, checkpoint, resume |
 | [Guardrail layers](cloud/out/tripmate-04-guardrail.png) | Rules, Bedrock Guardrails, classifier, fail-closed paths, untrusted tool data, output check |

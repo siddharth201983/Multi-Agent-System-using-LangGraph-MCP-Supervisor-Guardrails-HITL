@@ -2,7 +2,7 @@
  {
   "key": "full",
   "file": "tripmate-01-full",
-  "title": "TripMate on AWS: the full architecture on one page",
+  "title": "Plan A: TripMate on AWS with ECS Fargate, the full architecture on one page",
   "steps": [
    {
     "t": "A traveller asks for a trip",
@@ -154,6 +154,221 @@
      [
       "ecr",
       "app"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "How quality is measured",
+    "e": [
+     [
+      "developer",
+      "haiku"
+     ],
+     [
+      "developer",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ },
+ {
+  "key": "agentcore",
+  "file": "tripmate-01b-agentcore",
+  "title": "Plan B: TripMate on Amazon Bedrock AgentCore (designed)",
+  "steps": [
+   {
+    "t": "A traveller opens TripMate",
+    "e": [
+     [
+      "travellers",
+      "ac_cloudfront"
+     ],
+     [
+      "ac_cloudfront",
+      "ac_s3"
+     ],
+     [
+      "ac_waf",
+      "ac_cloudfront"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The thin API checks who is asking",
+    "e": [
+     [
+      "ac_cloudfront",
+      "ac_apigw"
+     ],
+     [
+      "ac_apigw",
+      "ac_cognito"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The API records the run and starts a session",
+    "e": [
+     [
+      "ac_apigw",
+      "ac_bff"
+     ],
+     [
+      "ac_bff",
+      "ac_runs"
+     ],
+     [
+      "ac_bff",
+      "ac_vm_draft"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Guardrail and routing run on the fast model",
+    "e": [
+     [
+      "ac_vm_draft",
+      "haiku"
+     ],
+     [
+      "ac_vm_draft",
+      "bedrock_guardrails"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Tools go through AgentCore Gateway",
+    "e": [
+     [
+      "ac_vm_draft",
+      "ac_gateway"
+     ],
+     [
+      "ac_gateway",
+      "ac_identity"
+     ],
+     [
+      "ac_gateway",
+      "tavily"
+     ],
+     [
+      "ac_gateway",
+      "ac_aviationstack"
+     ],
+     [
+      "ac_gateway",
+      "ac_openweather"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Sonnet drafts the itinerary",
+    "e": [
+     [
+      "ac_vm_draft",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The run pauses and the checkpoint goes to AgentCore Memory",
+    "e": [
+     [
+      "ac_vm_draft",
+      "ac_memory"
+     ],
+     [
+      "ac_vm_draft",
+      "ac_runs"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Fifteen idle minutes: the microVM is recycled",
+    "e": [
+     [
+      "ac_vm_draft",
+      "ac_vm_resume"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The traveller approves and a new microVM resumes",
+    "e": [
+     [
+      "ac_bff",
+      "ac_vm_resume"
+     ],
+     [
+      "ac_memory",
+      "ac_vm_resume"
+     ]
+    ],
+    "n": [
+     "travellers",
+     "ac_cloudfront",
+     "ac_apigw"
+    ]
+   },
+   {
+    "t": "Sonnet writes the final plan",
+    "e": [
+     [
+      "ac_vm_resume",
+      "sonnet"
+     ],
+     [
+      "ac_vm_resume",
+      "ac_runs"
+     ]
+    ],
+    "n": [
+     "travellers"
+    ]
+   },
+   {
+    "t": "Traces and alarms",
+    "e": [
+     [
+      "ac_vm_draft",
+      "ac_observability"
+     ],
+     [
+      "ac_observability",
+      "cloudwatch"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "How new code gets there",
+    "e": [
+     [
+      "github",
+      "gha"
+     ],
+     [
+      "gha",
+      "ac_ecr"
+     ],
+     [
+      "ac_ecr",
+      "ac_versions"
+     ],
+     [
+      "ac_versions",
+      "ac_vm_draft"
      ]
     ],
     "n": []

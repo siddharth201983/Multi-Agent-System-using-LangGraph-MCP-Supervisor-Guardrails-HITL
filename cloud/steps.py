@@ -18,10 +18,16 @@ def S(what, why="", watch=""):
 
 
 INTROS = {
-    "full": "Everything on one page. Today TripMate runs on a laptop or in Docker, and only Amazon Bedrock and the "
-            "IAM identity are in AWS. This is the production shape it's designed for: a load balancer, one ECS "
-            "Fargate service running the container, Bedrock reached privately, third-party APIs through a NAT "
-            "gateway, and RDS holding runs that wait for approval.",
+    "full": "Plan A, the first deployment to try, on one page. Today TripMate runs on a laptop or in Docker, and only "
+            "Amazon Bedrock and the IAM identity are in AWS. Plan A is the classic container shape: a load balancer, "
+            "one ECS Fargate service running the container, Bedrock reached privately, third-party APIs through a "
+            "NAT gateway, and RDS holding runs that wait for approval. Plan B (next tab) is the same app on Bedrock "
+            "AgentCore.",
+    "agentcore": "Plan B, the second deployment to try: the same LangGraph app on Amazon Bedrock AgentCore. "
+                 "AgentCore Runtime gives every user session its own microVM; a thin API (API Gateway, Lambda, "
+                 "DynamoDB) owns login, ownership and quotas; AgentCore Memory keeps the checkpoints and AgentCore "
+                 "Gateway fronts the tools, with the keys in AgentCore Identity. Designed, not deployed; facts "
+                 "checked against the AgentCore docs on 30 Dec 2026.",
     "workflow": "The LangGraph graph in [[backend.py]], node by node. A supervisor checks the request, then picks "
                 "only the specialists it needs; a draft goes to a person, and only after their approval or "
                 "feedback does the final plan get written and checked.",
@@ -111,6 +117,91 @@ STEPS = {
             "is too easy."),
     },
 
+    "agentcore": {
+        "A traveller opens TripMate": S(
+            ["The browser loads the web UI from S3 through CloudFront, over HTTPS.",
+             "AWS WAF on CloudFront drops bad bots and request floods before anything reaches the API."],
+            "No always-on servers for the UI: static files come from the edge, behind one guarded front door.",
+            "WAF rate rules are the first defence against denial of wallet: every plan fans out to about six "
+            "model calls."),
+        "The thin API checks who is asking": S(
+            ["CloudFront forwards [[/api]] calls to API Gateway.",
+             "API Gateway verifies the Cognito login token (JWT) and throttles before any code runs."],
+            "Authentication happens before the agent is involved, so anonymous traffic never costs a model call.",
+            "Throttling here also protects the agent's own quotas, such as 25 new sessions per second."),
+        "The API records the run and starts a session": S(
+            ["The tripmate-api Lambda checks the user's quota, mints a run ID and stores it with the owner in "
+             "DynamoDB.",
+             "It calls [[InvokeAgentRuntime]] with the run ID as the session ID. AgentCore wants at least 33 "
+             "characters; TripMate's IDs have 37.",
+             "It answers at once with the run ID, and the graph keeps working in the background."],
+            "Only the server mints run IDs and records who owns them, which closes the IDOR in today's code. Only "
+            "this Lambda's role may invoke the runtime.",
+            "AgentCore's default quota is 25 new sessions per second; a burst above that needs a short SQS buffer "
+            "or a 429."),
+        "Guardrail and routing run on the fast model": S(
+            ["Inside the session's microVM the unchanged LangGraph graph runs: the guardrail and the supervisor "
+             "call Claude Haiku 4.5.",
+             "If Bedrock Guardrails is configured, [[ApplyGuardrail]] runs too."],
+            "Each session gets its own microVM, so one user's run can never see another's memory.",
+            "AgentCore bills CPU only while it's active: waiting on Bedrock costs memory time, not CPU time."),
+        "Tools go through AgentCore Gateway": S(
+            ["The agents call their tools through one MCP endpoint on AgentCore Gateway.",
+             "Tavily is a remote MCP target; AviationStack and OpenWeatherMap are OpenAPI targets that Gateway "
+             "turns into MCP tools.",
+             "AgentCore Identity adds each API key on the way out."],
+            "No MCP subprocess is spawned per call (today's adapter does that), and no key sits in the container "
+            "or reaches the model.",
+            "Search queries still carry user text to third parties."),
+        "Sonnet drafts the itinerary": S(
+            ["The itinerary agent sends the specialists' results to Claude Sonnet 4.6.",
+             "Sonnet writes the draft, labelling anything that isn't live data as an estimate."],
+            "Long, careful writing is where the stronger model earns its cost.",
+            "AgentCore supports response streaming and WebSockets, so the draft can stream to the UI."),
+        "The run pauses and the checkpoint goes to AgentCore Memory": S(
+            ["LangGraph stops at [[interrupt()]].",
+             "The checkpointer, [[AgentCoreMemorySaver]] from [[langgraph-checkpoint-aws]], saves the run's state "
+             "to AgentCore Memory.",
+             "The run's status in DynamoDB becomes 'waiting for approval', and the UI shows the draft."],
+            "The microVM's memory won't survive, so the state has to live outside it.",
+            "Memory events expire after 7 to 365 days; pick the shortest retention that still covers slow approvals."),
+        "Fifteen idle minutes: the microVM is recycled": S(
+            ["The traveller is still reading. After 15 minutes without activity, AgentCore ends the session's "
+             "microVM and sanitises its memory.",
+             "The session ID stays valid; only the compute is gone."],
+            "Idle sessions stop costing money, and nothing lingers in memory.",
+            "Anything kept only in RAM is lost here, which is why the checkpoint step matters."),
+        "The traveller approves and a new microVM resumes": S(
+            ["The approval comes back through CloudFront and API Gateway to the Lambda, which checks the owner.",
+             "The Lambda invokes the same session ID, and AgentCore starts a fresh microVM.",
+             "The graph loads the checkpoint from AgentCore Memory and continues with [[Command(resume=...)]]."],
+            "Approvals can arrive minutes or days later; durable state makes the wait free.",
+            "The approval node runs again from the top on resume, so side effects belong after [[interrupt()]]."),
+        "Sonnet writes the final plan": S(
+            ["The final agent sends the approved draft, or the feedback, to Sonnet.",
+             "The plan is checked for secrets, stored as the run's result in DynamoDB and shown to the traveller."],
+            "Feedback is user text, so it passes the full guardrail before Sonnet sees it.",
+            "Results in DynamoDB contain personal travel data, so give them a TTL."),
+        "Traces and alarms": S(
+            ["The container runs under the ADOT distro ([[opentelemetry-instrument]]), so every node and tool call "
+             "becomes an OpenTelemetry span.",
+             "AgentCore Observability puts traces and metrics in CloudWatch, once CloudWatch Transaction Search is "
+             "enabled."],
+            "Seeing where the 40 seconds go (usually Sonnet) beats guessing.",
+            "Alarm on Bedrock throttling, session quotas, guardrail fail-closed spikes and spend per hour."),
+        "How new code gets there": S(
+            ["A push or pull request starts GitHub Actions: tests, the eval gate, then an image pushed to ECR.",
+             "Each runtime update creates a new immutable version.",
+             "Production traffic uses a 'prod' endpoint pinned to a tested version."],
+            "Rollback is repointing the endpoint, not rebuilding anything.",
+            "The DEFAULT endpoint always follows the latest version, so never serve production from it."),
+        "How quality is measured": S(
+            ["From a laptop, [[run_evals.py]] sends fixed test cases to Bedrock: guardrail, routing, and end to end "
+             "with Sonnet as the judge.",
+             "The same suite gates every new runtime version before the prod endpoint moves."],
+            "Prompt, model and platform changes are judged by numbers.",
+            "First live run: guardrail 96%, routing 12 of 12; the routing set needs harder cases."),
+    },
     "workflow": {
         "A request enters the graph": S(
             ["[[run_travel_agent()]] starts a new run with the traveller's message and a thread ID.",

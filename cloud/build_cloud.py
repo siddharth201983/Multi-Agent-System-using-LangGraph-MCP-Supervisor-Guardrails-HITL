@@ -163,7 +163,8 @@ TEMPLATE = r"""<!doctype html>
 <header>
   <h1>TripMate: multi-agent travel planner on Amazon Bedrock · architecture and end-to-end flows</h1>
   <p>Diagrams as code (mingrammer <code style="background:#2e5486;color:#fff">diagrams</code>, cloud/architecture.py), drawn from the
-     code at main 69aa2d7 · 30 Dec 2026 · AWS parts other than Bedrock and IAM are the designed deployment, marked "(designed)"</p>
+     code at main 69aa2d7 · 30 Dec 2026 · AWS parts other than Bedrock and IAM are designed, marked "(designed)", in two plans to
+     try one after the other: Plan A on ECS Fargate, then Plan B on Bedrock AgentCore</p>
 </header>
 <nav id="tabs"></nav>
 <main>
@@ -377,7 +378,8 @@ function open(key, step) {
 
 function init() {
   const nav = document.getElementById("tabs");
-  const TAB = { full: "Full architecture (one page)", workflow: "Agent workflow", e2e: "One request, end to end",
+  const TAB = { full: "Plan A · ECS Fargate (one page)", agentcore: "Plan B · Bedrock AgentCore (one page)",
+                workflow: "Agent workflow", e2e: "One request, end to end",
                 guardrail: "Guardrail layers", identity: "Identity and secrets", quality: "Tests, evals, delivery" };
   DATA.flows.forEach((f, i) => {
     const b = document.createElement("button");
