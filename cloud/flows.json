@@ -309,7 +309,7 @@
     "e": [
      [
       "e_traveller",
-      "e_api"
+      "e_api_travel"
      ]
     ],
     "n": []
@@ -318,8 +318,8 @@
     "t": "The graph starts a run",
     "e": [
      [
-      "e_api",
-      "e_graph"
+      "e_api_travel",
+      "e_guard"
      ]
     ],
     "n": []
@@ -328,7 +328,7 @@
     "t": "Guardrail check on Haiku",
     "e": [
      [
-      "e_graph",
+      "e_guard",
       "haiku"
      ]
     ],
@@ -336,17 +336,49 @@
    },
    {
     "t": "The supervisor routes on Haiku",
-    "e": [],
-    "n": [
-     "e_graph",
-     "haiku"
-    ]
+    "e": [
+     [
+      "e_guard",
+      "e_supervisor"
+     ],
+     [
+      "e_supervisor",
+      "haiku"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The flight agent queries AviationStack",
+    "e": [
+     [
+      "e_supervisor",
+      "e_flight"
+     ],
+     [
+      "e_flight",
+      "e_aviation_mcp"
+     ],
+     [
+      "e_aviation_mcp",
+      "aviationstack_api"
+     ],
+     [
+      "e_flight",
+      "haiku"
+     ]
+    ],
+    "n": []
    },
    {
     "t": "The hotel agent searches Tavily",
     "e": [
      [
-      "e_graph",
+      "e_flight",
+      "e_hotel"
+     ],
+     [
+      "e_hotel",
       "tavily"
      ]
     ],
@@ -356,7 +388,11 @@
     "t": "The weather agent asks its own MCP server",
     "e": [
      [
-      "e_graph",
+      "e_hotel",
+      "e_weather"
+     ],
+     [
+      "e_weather",
       "e_weather_mcp"
      ],
      [
@@ -367,32 +403,28 @@
     "n": []
    },
    {
-    "t": "The flight agent queries AviationStack",
+    "t": "The budget agent checks the cost",
     "e": [
      [
-      "e_graph",
-      "e_aviation_mcp"
+      "e_weather",
+      "e_budget"
      ],
      [
-      "e_aviation_mcp",
-      "aviationstack_api"
+      "e_budget",
+      "haiku"
      ]
     ],
     "n": []
    },
    {
-    "t": "The budget agent checks the cost",
-    "e": [],
-    "n": [
-     "e_graph",
-     "haiku"
-    ]
-   },
-   {
     "t": "Sonnet writes the draft itinerary",
     "e": [
      [
-      "e_graph",
+      "e_budget",
+      "e_itinerary"
+     ],
+     [
+      "e_itinerary",
       "sonnet"
      ]
     ],
@@ -402,11 +434,19 @@
     "t": "The run pauses and the draft goes back",
     "e": [
      [
-      "e_graph",
+      "e_itinerary",
+      "e_human"
+     ],
+     [
+      "e_human",
       "e_checkpointer"
      ],
      [
-      "e_api",
+      "e_human",
+      "e_api_travel"
+     ],
+     [
+      "e_api_travel",
       "e_traveller"
      ]
     ],
@@ -416,25 +456,41 @@
     "t": "The traveller approves and the run resumes",
     "e": [
      [
+      "e_traveller",
+      "e_api_approve"
+     ],
+     [
+      "e_api_approve",
+      "e_checkpointer"
+     ],
+     [
       "e_checkpointer",
-      "e_graph"
+      "e_human"
+     ],
+     [
+      "e_human",
+      "e_final"
      ]
     ],
-    "n": [
-     "e_traveller",
-     "e_api",
-     "e_graph"
-    ]
+    "n": []
    },
    {
     "t": "Sonnet writes the final plan, which is checked and returned",
-    "e": [],
-    "n": [
-     "e_graph",
-     "sonnet",
-     "e_api",
-     "e_traveller"
-    ]
+    "e": [
+     [
+      "e_final",
+      "sonnet"
+     ],
+     [
+      "e_final",
+      "e_api_approve"
+     ],
+     [
+      "e_api_approve",
+      "e_traveller"
+     ]
+    ],
+    "n": []
    }
   ]
  },

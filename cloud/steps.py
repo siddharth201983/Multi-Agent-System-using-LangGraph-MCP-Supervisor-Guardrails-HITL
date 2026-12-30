@@ -25,9 +25,10 @@ INTROS = {
     "workflow": "The LangGraph graph in [[backend.py]], node by node. A supervisor checks the request, then picks "
                 "only the specialists it needs; a draft goes to a person, and only after their approval or "
                 "feedback does the final plan get written and checked.",
-    "e2e": "One trip request as real traffic, whatever the host (laptop, Docker or Fargate): two calls to Bedrock "
-           "models, three MCP tools, a checkpoint while a person reviews the draft, and a second call that "
-           "resumes the run.",
+    "e2e": "One trip request as real traffic, whatever the host (laptop, Docker or Fargate). Each agent is its "
+           "own box: four calls to Haiku and two to Sonnet in a full plan, three MCP tools in the code's fixed "
+           "order (flight, hotel, weather), a checkpoint while a person reviews the draft, and a second API "
+           "call that resumes the run.",
     "guardrail": "How [[guardrails.py]] keeps TripMate on task. Three input layers, cheapest first; anything that "
                  "can't reach a decision is blocked. Tool output is fenced off from instructions, and the final "
                  "answer is checked on the way out.",
@@ -171,24 +172,30 @@ STEPS = {
 
     "e2e": {
         "The traveller sends a request": S(
-            ["The web UI sends [[POST /api/travel]] with the message and, optionally, a thread ID."],
+            ["The web UI sends the traveller's message to [[POST /api/travel]]."],
             "", "Requests are capped at 10,000 characters; the guardrail's own limit is 2,000."),
         "The graph starts a run": S(
-            ["FastAPI calls [[run_travel_agent()]].",
+            ["FastAPI calls [[run_travel_agent()]], which starts a new run with a thread ID.",
              "The graph is compiled once on first use, with a memory or Postgres checkpointer."],
             "Compiling lazily means importing the app needs no database, so tests run anywhere.",
             ""),
         "Guardrail check on Haiku": S(
-            ["The rules check runs locally; if it passes, Haiku classifies the request.",
-             "Haiku is also used for routing and two of the specialists, so this arrow carries all the fast-tier "
-             "calls."],
-            "One fast, cheap model for every short call.",
+            ["The rules check runs first, with no model call.",
+             "If it passes, Haiku classifies the request. Only travel continues."],
+            "A short yes/no call doesn't need the biggest model.",
             "First live eval: p50 0.93 s, p95 1.29 s for the guardrail alone."),
         "The supervisor routes on Haiku": S(
             ["A second Haiku call picks the specialists and extracts the trip constraints.",
+             "A full trip plan gets all four specialists; a weather question gets only the weather agent.",
              "Its JSON is parsed strictly; unknown agents are dropped."],
             "",
             "Routing p95 was 3.3 s in the first live eval: one slow call can dominate."),
+        "The flight agent queries AviationStack": S(
+            ["The flight agent runs first: the code's fixed order is flight, hotel, weather, budget.",
+             "The pinned AviationStack MCP server (1.8.1) fetches airport and airline lists over HTTPS.",
+             "Haiku turns them into flight guidance."],
+            "Pinning means the third-party code can't change between runs.",
+            "The lists aren't route-specific fares, so prices are estimates."),
         "The hotel agent searches Tavily": S(
             ["The hotel agent sends a focused query, like \"best hotels in Tokyo\", to Tavily's remote MCP server.",
              "The API key goes in an [[Authorization: Bearer]] header.",
@@ -201,30 +208,32 @@ STEPS = {
              "The destination comes from the supervisor, so there's no extra model call."],
             "Reusing the supervisor's destination fixed a bug: the old helper never returned it.",
             ""),
-        "The flight agent queries AviationStack": S(
-            ["The pinned AviationStack MCP server (1.8.1) fetches airport and airline lists.",
-             "Haiku turns them into flight guidance."],
-            "Pinning means the third-party code can't change between runs.",
-            "The lists aren't route-specific fares, so prices are estimates."),
         "The budget agent checks the cost": S(
-            ["Haiku estimates costs by category from the other results and checks them against the budget."],
-            "", ""),
+            ["Haiku estimates costs by category from the other agents' results and checks them against the budget."],
+            "It runs last among the specialists so it can use their results.", ""),
         "Sonnet writes the draft itinerary": S(
-            ["Sonnet gets all the specialists' results, wrapped as untrusted data, and writes the draft."],
+            ["The itinerary agent sends all the specialists' results, wrapped as untrusted data, to Sonnet.",
+             "Sonnet writes the draft itinerary."],
             "The longest, most important text goes to the stronger model.",
             ""),
         "The run pauses and the draft goes back": S(
-            ["[[interrupt()]] saves the run in the checkpointer.",
-             "The API returns the draft and the thread ID, with [[requires_approval: true]]."],
+            ["The human-approval node calls [[interrupt()]]: the run stops and its state is saved in the "
+             "checkpointer.",
+             "The interrupt payload comes back through the first API call, so the traveller gets the draft and "
+             "the thread ID ([[requires_approval: true]])."],
             "The traveller can take their time; the run waits.",
             "With the memory checkpointer, a restart loses paused runs. Use Postgres when deployed."),
         "The traveller approves and the run resumes": S(
-            ["The UI sends [[POST /api/travel/approve]] with the thread ID and the decision.",
-             "The graph loads the checkpoint and continues from the approval node."],
-            "", ""),
+            ["The UI calls [[POST /api/travel/approve]] with the thread ID and the decision.",
+             "[[resume_travel_agent()]] loads the checkpoint, and the run continues from the approval node.",
+             "Feedback instead of approval would first go through the full guardrail."],
+            "",
+            "With more than one server, this call can reach a different one than the first call: only Postgres "
+            "makes that work."),
         "Sonnet writes the final plan, which is checked and returned": S(
-            ["Sonnet writes the final plan (feedback, if any, has passed the guardrail).",
-             "The output check redacts secrets, and the API returns the plan."],
+            ["The final agent asks Sonnet for the final plan.",
+             "The output check redacts secrets (and runs Bedrock Guardrails when configured).",
+             "The checked plan goes back as the response to the approve call."],
             "", "A full run makes about five to seven model calls; the eval report shows the real number."),
     },
 

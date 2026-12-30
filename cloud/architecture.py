@@ -215,27 +215,39 @@ with diagram(f, direction="TB", ranksep="0.7", nodesep="0.8", pad="1.2"):
 # =========================================================================== #
 # 3. END TO END: ONE TRIP REQUEST, FROM THE BROWSER TO THE FINAL PLAN.
 #
-# The real runtime path, whatever the host (laptop, Docker or ECS Fargate): FastAPI -> graph ->
-# Bedrock (Haiku, Sonnet) and three MCP tools -> checkpointer -> draft back -> approve -> final.
+# The real runtime path, whatever the host (laptop, Docker or ECS Fargate). Every node of the graph
+# that does work is its own box, so each step has its own numbered arrow: guardrail and supervisor on
+# Haiku, then the specialists in the code's fixed order (flight, hotel, weather, budget), the draft on
+# Sonnet, the pause at interrupt(), and the /approve call that resumes the run for the final plan.
 # =========================================================================== #
 f = Flow("e2e", "tripmate-03-e2e", "End to end: one trip request, from the browser to the final plan")
 e_req = f.step("The traveller sends a request")
 e_graph = f.step("The graph starts a run")
 e_guard = f.step("Guardrail check on Haiku")
 e_route = f.step("The supervisor routes on Haiku")
+e_flight = f.step("The flight agent queries AviationStack")
 e_hotel = f.step("The hotel agent searches Tavily")
 e_weather = f.step("The weather agent asks its own MCP server")
-e_flight = f.step("The flight agent queries AviationStack")
 e_budget = f.step("The budget agent checks the cost")
 e_itin = f.step("Sonnet writes the draft itinerary")
 e_pause = f.step("The run pauses and the draft goes back")
 e_resume = f.step("The traveller approves and the run resumes")
 e_final = f.step("Sonnet writes the final plan, which is checked and returned")
-with diagram(f, ranksep="1.2"):
+with diagram(f, ranksep="0.9", nodesep="0.45"):
     trav = Users("Traveller\nweb UI", nodeid="e_traveller")
     with Cluster("TripMate app  ·  laptop, Docker or ECS Fargate"):
-        api = Fastapi("FastAPI\n/api/travel · /approve", nodeid="e_api")
-        graph = Python("LangGraph graph\nbackend.py", nodeid="e_graph")
+        api_t = Fastapi("FastAPI\nPOST /api/travel", nodeid="e_api_travel")
+        api_a = Fastapi("FastAPI\nPOST /api/travel/approve", nodeid="e_api_approve")
+        with Cluster("LangGraph graph  ·  backend.py"):
+            g_guard = Decision("Input guardrail", nodeid="e_guard")
+            g_sup = Decision("Supervisor routing", nodeid="e_supervisor")
+            g_flight = Action("Flight agent", nodeid="e_flight")
+            g_hotel = Action("Hotel agent", nodeid="e_hotel")
+            g_weather = Action("Weather agent", nodeid="e_weather")
+            g_budget = Action("Budget agent", nodeid="e_budget")
+            g_itin = Action("Itinerary agent", nodeid="e_itinerary")
+            g_human = ManualInput("Human approval\ninterrupt()", nodeid="e_human")
+            g_final = Action("Final agent\n+ output check", nodeid="e_final")
         wserver = Python("Weather MCP server\nstdio · our own code", nodeid="e_weather_mcp")
         aserver = Python("AviationStack MCP 1.8.1\nstdio · pinned", nodeid="e_aviation_mcp")
     ck = Postgresql("Checkpointer\nmemory, or RDS Postgres", nodeid="e_checkpointer")
@@ -243,26 +255,39 @@ with diagram(f, ranksep="1.2"):
         e_haiku = Bedrock("Claude Haiku 4.5\nfast tier", nodeid="haiku")
         e_sonnet = Bedrock("Claude Sonnet 4.6\nsmart tier", nodeid="sonnet")
     with Cluster("Third-party APIs  (internet)"):
+        e_av = Internet("AviationStack API", nodeid="aviationstack_api")
         e_tavily = Internet("Tavily MCP server\nmcp.tavily.com", nodeid="tavily")
         e_owm = Internet("OpenWeatherMap API", nodeid="openweather")
-        e_av = Internet("AviationStack API", nodeid="aviationstack_api")
 
-    f.link(trav, api, e_req, "POST /api/travel")
-    f.link(api, graph, e_graph, "run_travel_agent()")
-    f.link(graph, e_haiku, e_guard, "classify · route · specialists")
-    f.steps[e_route - 1]["n"] += ["e_graph", "haiku"]
-    f.link(graph, e_tavily, e_hotel, "tavily_search · Bearer header", color=RED)
-    f.link(graph, wserver, e_weather, "stdio")
-    f.link(wserver, e_owm, e_weather, "HTTPS", color=RED)
-    f.link(graph, aserver, e_flight, "stdio")
+    f.link(trav, api_t, e_req, "message")
+    f.link(api_t, g_guard, e_graph, "run_travel_agent()")
+    f.link(g_guard, e_haiku, e_guard, "classify")
+    f.link(g_guard, g_sup, e_route, "travel", color=GREEN)
+    f.link(g_sup, e_haiku, e_route, "pick agents + constraints")
+    f.link(g_sup, g_flight, e_flight, "selected, in order")
+    f.link(g_flight, aserver, e_flight, "stdio")
     f.link(aserver, e_av, e_flight, "HTTPS", color=RED)
-    f.steps[e_budget - 1]["n"] += ["e_graph", "haiku"]
-    f.link(graph, e_sonnet, e_itin, "draft · final plan")
-    f.link(graph, ck, e_pause, "checkpoint at interrupt()")
-    f.link(api, trav, e_pause, "draft + thread_id", style="dashed")
-    f.steps[e_resume - 1]["n"] += ["e_traveller", "e_api", "e_graph"]
-    f.link(ck, graph, e_resume, "resume from checkpoint", style="dashed")
-    f.steps[e_final - 1]["n"] += ["e_graph", "sonnet", "e_api", "e_traveller"]
+    f.link(g_flight, e_haiku, e_flight, "summarise")
+    f.link(g_flight, g_hotel, e_hotel)
+    f.link(g_hotel, e_tavily, e_hotel, "tavily_search · Bearer header", color=RED)
+    f.link(g_hotel, g_weather, e_weather)
+    f.link(g_weather, wserver, e_weather, "stdio")
+    f.link(wserver, e_owm, e_weather, "HTTPS", color=RED)
+    f.link(g_weather, g_budget, e_budget)
+    f.link(g_budget, e_haiku, e_budget, "estimate costs")
+    f.link(g_budget, g_itin, e_itin)
+    f.link(g_itin, e_sonnet, e_itin, "write draft")
+    f.link(g_itin, g_human, e_pause, "draft")
+    f.link(g_human, ck, e_pause, "checkpoint")
+    f.link(g_human, api_t, e_pause, "interrupt payload", style="dashed", constraint="false")
+    f.link(api_t, trav, e_pause, "draft + thread_id", style="dashed", constraint="false")
+    f.link(trav, api_a, e_resume, "approve + thread_id")
+    f.link(api_a, ck, e_resume, "resume_travel_agent()")
+    f.link(ck, g_human, e_resume, "resume from checkpoint", style="dashed", constraint="false")
+    f.link(g_human, g_final, e_resume, "approved", color=GREEN)
+    f.link(g_final, e_sonnet, e_final, "write final plan")
+    f.link(g_final, api_a, e_final, "checked plan", style="dashed", constraint="false")
+    f.link(api_a, trav, e_final, "final plan", style="dashed", constraint="false")
 
 
 # =========================================================================== #
