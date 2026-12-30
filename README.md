@@ -56,6 +56,7 @@ flowchart TD
 | Tool output | Web and API text pasted straight into prompts | Wrapped as `<tool_data>` and declared untrusted in the system prompt | Indirect prompt injection: a poisoned search result shouldn't be able to give orders. A test feeds one through the graph. |
 | Revision feedback | Went into the final prompt unchecked | Same guardrail layers as the first request, inside the graph | Every path into a prompt gets the same gate. |
 | Secrets | Tavily key in the URL; MCP subprocesses inherited the whole environment; API errors returned exception text; `.env` could be copied into the Docker image | Key in an `Authorization` header; allowlisted subprocess environment; generic errors with a reference ID; output secret redaction; `.env` docker-ignored; container runs as non-root | Least privilege, and fewer places for a key to leak. |
+| Supply chain | `uvx` downloaded and ran the latest `aviationstack-mcp` on every start; unused packages in `requirements.txt` | Third-party MCP server pinned (1.8.1) and installed at image build time; unused packages removed | Code you didn't write shouldn't change under you at run time. |
 | TLS | Forced certifi's CA bundle | Uses `SSL_CERT_FILE` or the OS trust store | Forcing certifi breaks behind TLS-inspecting corporate proxies. |
 | Bugs | `extract_destination` never returned its value, so weather always got `None` | Fixed; the supervisor's extracted destination is reused | One fewer model call per weather lookup. |
 | Persistence | Needed a live Postgres to even import the backend | Graph compiles lazily; `CHECKPOINTER=memory` for local runs, `postgres` when deployed | Tests and evals run anywhere. |
@@ -159,7 +160,7 @@ instead of mounting credentials.
 - Run the specialists in parallel (LangGraph fan-out) to cut end-to-end latency.
 - Prompt caching for the long, repeated system prompts.
 - Stream the final plan to the UI.
-- Pin the `aviationstack-mcp` version that `uvx` runs.
+- Install dependencies with hash checking (`--require-hashes`) as well as version pins.
 - GitHub Actions: tests plus `run_evals.py --dry-run` on every PR, and a scheduled live eval
   with `--gate`.
 

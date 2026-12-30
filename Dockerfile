@@ -17,6 +17,11 @@ COPY . .
 RUN useradd --create-home --uid 10001 tripmate && chown -R tripmate /app
 USER tripmate
 
+# Install the pinned third-party MCP server now (it needs Python 3.13, which
+# uv fetches here), so nothing is downloaded and run when the container starts.
+RUN uv tool install --python 3.13 aviationstack-mcp==1.8.1
+ENV PATH="/home/tripmate/.local/bin:${PATH}"
+
 EXPOSE 8000
 
 # Secrets and AWS credentials come from the environment at run time

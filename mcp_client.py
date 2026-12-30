@@ -36,6 +36,17 @@ OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 WEATHER_SERVER_PATH = BASE_DIR / "custom_weather_mcp_server.py"
 UVX_COMMAND = shutil.which("uvx") or "uvx"
 
+# Third-party MCP server, pinned. Unpinned, uvx would download and run whatever
+# version is latest on PyPI each time. The Docker image installs this exact
+# version at build time; locally, uvx fetches it once and caches it.
+AVIATIONSTACK_MCP_VERSION = "1.8.1"
+AVIATIONSTACK_BINARY = shutil.which("aviationstack-mcp")
+if AVIATIONSTACK_BINARY:
+    AVIATION_COMMAND, AVIATION_ARGS = AVIATIONSTACK_BINARY, []
+else:
+    AVIATION_COMMAND = UVX_COMMAND
+    AVIATION_ARGS = [f"aviationstack-mcp=={AVIATIONSTACK_MCP_VERSION}"]
+
 # Variables an MCP subprocess may inherit. Everything else (other API keys, AWS
 # credentials) stays out of third-party server processes.
 SUBPROCESS_ENV_ALLOWLIST = (
@@ -99,10 +110,8 @@ client = MultiServerMCPClient(
 
         "aviationstack": {
             "transport": "stdio",
-            "command": UVX_COMMAND,
-            "args": [
-                "aviationstack-mcp",
-            ],
+            "command": AVIATION_COMMAND,
+            "args": AVIATION_ARGS,
             "env": _subprocess_env(
                 AVIATION_STACK_API_KEY=AVIATION_STACK_API_KEY,
             ),
@@ -150,7 +159,7 @@ async def _get_server_tool(
             AVIATION_STACK_API_KEY,
         )
 
-        if shutil.which("uvx") is None:
+        if AVIATIONSTACK_BINARY is None and shutil.which("uvx") is None:
             raise RuntimeError(
                 "uvx was not found. Install uv, reopen the terminal, "
                 "activate the travel environment, and run "
