@@ -453,12 +453,35 @@ as non-live wherever a result says live data was unavailable."""
 
 
 def final_agent(state: TravelState):
+    check_usage: dict[str, int] = {}
     if state.get("approved", False):
         review = "The user approved the draft. Keep its decisions while polishing it."
     else:
-        # The feedback is the user's own text: it may change the plan, but it is
-        # wrapped like other user input so it can't rewrite these instructions.
-        feedback = state.get("human_feedback", "") or "Improve the draft before finalising it."
+        feedback = state.get("human_feedback", "")
+        if feedback:
+            # Revision feedback is user text that reaches the prompt, so it goes
+            # through the same guardrail layers as the first request. Checking
+            # here, inside the graph, covers every caller, not just the API.
+            decision = guardrails.check_input(
+                feedback,
+                get_llm(),
+                bedrock_guardrail=guardrails.bedrock_guardrail_from_env(),
+                context=guardrails.FEEDBACK_CONTEXT,
+            )
+            check_usage = _usage(decision.llm_results)
+            if not decision.allowed:
+                message = guardrails.blocked_message(decision)
+                return {
+                    "final_response": message,
+                    "guardrail_reason": decision.reason,
+                    "guardrail_category": decision.category,
+                    "guardrail_layer": decision.layer,
+                    "messages": [AIMessage(content=f"Revision feedback blocked ({decision.category}).")],
+                    **check_usage,
+                }
+        # It may change the plan, but it is wrapped like other user input so it
+        # can't rewrite these instructions.
+        feedback = feedback or "Improve the draft before finalising it."
         review = (
             "The user asked for a revision. Apply this feedback:\n"
             f"<user_feedback>\n{guardrails.neutralise_tags(feedback, 'user_feedback')}\n</user_feedback>"
@@ -492,7 +515,7 @@ def final_agent(state: TravelState):
         "final_response": shown,
         "output_guardrail_intervened": intervened,
         "messages": [AIMessage(content=shown)],
-        **usage,
+        **{key: usage.get(key, 0) + check_usage.get(key, 0) for key in ("llm_calls", "input_tokens", "output_tokens")},
     }
 
 

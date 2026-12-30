@@ -10,7 +10,6 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from backend import run_travel_agent, resume_travel_agent
-from guardrails import blocked_message, rule_check
 
 log = logging.getLogger("tripmate.app")
 
@@ -117,17 +116,8 @@ async def approve_travel_plan(request_data: ApprovalRequest):
                 },
             )
 
-        # Revision feedback is user text that reaches the final prompt, so it
-        # gets the guardrail's cheap rule layer too.
-        feedback = request_data.feedback.strip()
-        if feedback:
-            decision = rule_check(feedback)
-            if decision is not None:
-                return JSONResponse(
-                    status_code=400,
-                    content={"success": False, "error": blocked_message(decision)},
-                )
-
+        # The feedback gets the full input guardrail inside the graph
+        # (backend.final_agent), so every caller is covered, not just this route.
         result = resume_travel_agent(
             thread_id=request_data.thread_id,
             approved=request_data.approved,
