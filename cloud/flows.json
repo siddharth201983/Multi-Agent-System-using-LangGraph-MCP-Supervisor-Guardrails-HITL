@@ -2,24 +2,58 @@
  {
   "key": "full",
   "file": "tripmate-01-full",
-  "title": "Plan A: TripMate on AWS with ECS Fargate, the full architecture on one page",
+  "title": "Plan A: TripMate on ECS Fargate (Terraform in deploy/ecs), on one page",
   "steps": [
    {
-    "t": "A traveller asks for a trip",
+    "t": "A traveller signs in and asks for a trip",
     "e": [
      [
       "travellers",
+      "a_cloudfront"
+     ],
+     [
+      "a_waf",
+      "a_cloudfront"
+     ],
+     [
+      "a_cloudfront",
       "alb"
+     ],
+     [
+      "alb",
+      "a_api"
+     ],
+     [
+      "a_api",
+      "a_cognito"
      ]
     ],
     "n": []
    },
    {
-    "t": "The load balancer hands the request to the app",
+    "t": "The API records the run and queues a job",
     "e": [
      [
-      "alb",
-      "app"
+      "a_api",
+      "rds"
+     ],
+     [
+      "a_api",
+      "a_sqs"
+     ],
+     [
+      "a_api",
+      "travellers"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "A worker takes the job",
+    "e": [
+     [
+      "a_sqs",
+      "a_worker"
      ]
     ],
     "n": []
@@ -28,7 +62,7 @@
     "t": "Guardrail and routing run on the fast model",
     "e": [
      [
-      "app",
+      "a_worker",
       "vpce"
      ],
      [
@@ -43,18 +77,18 @@
     "n": []
    },
    {
-    "t": "Specialist agents call their tools over MCP",
+    "t": "Flight, hotel and weather agents run in parallel",
     "e": [
      [
-      "app",
+      "a_worker",
       "mcp_weather"
      ],
      [
-      "app",
+      "a_worker",
       "mcp_aviation"
      ],
      [
-      "app",
+      "a_worker",
       "nat"
      ],
      [
@@ -81,7 +115,7 @@
     "n": []
    },
    {
-    "t": "The itinerary is drafted on the smart model",
+    "t": "Sonnet drafts, and a critic checks the draft",
     "e": [
      [
       "vpce",
@@ -89,30 +123,45 @@
      ]
     ],
     "n": [
-     "app"
+     "a_worker",
+     "haiku"
     ]
    },
    {
     "t": "The run pauses and its state is saved",
     "e": [
      [
-      "app",
+      "a_worker",
       "rds"
      ]
     ],
     "n": []
    },
    {
-    "t": "The traveller approves and gets the final plan",
+    "t": "The browser polls, and the traveller approves",
     "e": [
      [
-      "rds",
-      "app"
+      "travellers",
+      "a_cloudfront"
      ]
     ],
     "n": [
-     "travellers",
      "alb",
+     "a_api",
+     "rds",
+     "a_sqs"
+    ]
+   },
+   {
+    "t": "A worker resumes the run and writes the final plan",
+    "e": [
+     [
+      "rds",
+      "a_worker"
+     ]
+    ],
+    "n": [
+     "a_sqs",
      "sonnet"
     ]
    },
@@ -121,11 +170,11 @@
     "e": [
      [
       "secrets",
-      "app"
+      "a_worker"
      ],
      [
       "task_role",
-      "app"
+      "a_worker"
      ]
     ],
     "n": []
@@ -134,7 +183,11 @@
     "t": "Logs and alarms",
     "e": [
      [
-      "app",
+      "a_worker",
+      "cloudwatch"
+     ],
+     [
+      "a_api",
       "cloudwatch"
      ]
     ],
@@ -148,12 +201,12 @@
       "gha"
      ],
      [
-      "gha",
+      "developer",
       "ecr"
      ],
      [
       "ecr",
-      "app"
+      "a_api"
      ]
     ],
     "n": []
@@ -177,7 +230,7 @@
  {
   "key": "agentcore",
   "file": "tripmate-01b-agentcore",
-  "title": "Plan B: TripMate on Amazon Bedrock AgentCore (designed)",
+  "title": "Plan B: TripMate on Amazon Bedrock AgentCore (Terraform in deploy/agentcore)",
   "steps": [
    {
     "t": "A traveller opens TripMate",
@@ -225,6 +278,10 @@
      [
       "ac_bff",
       "ac_vm_draft"
+     ],
+     [
+      "ac_bff",
+      "travellers"
      ]
     ],
     "n": []
@@ -311,8 +368,8 @@
       "ac_vm_resume"
      ],
      [
-      "ac_memory",
-      "ac_vm_resume"
+      "ac_vm_resume",
+      "ac_memory"
      ]
     ],
     "n": [
@@ -359,7 +416,7 @@
       "gha"
      ],
      [
-      "gha",
+      "developer",
       "ac_ecr"
      ],
      [
@@ -392,7 +449,7 @@
  {
   "key": "workflow",
   "file": "tripmate-02-workflow",
-  "title": "Agent workflow: the LangGraph graph",
+  "title": "Agent workflow: the LangGraph graph (tripmate/graph.py)",
   "steps": [
    {
     "t": "A request enters the graph",
@@ -425,33 +482,56 @@
     "n": []
    },
    {
-    "t": "The supervisor picks only the agents needed",
+    "t": "The supervisor picks agents with a forced tool call",
     "e": [
      [
       "wf_route",
       "wf_flight"
+     ],
+     [
+      "wf_route",
+      "wf_hotel"
+     ],
+     [
+      "wf_route",
+      "wf_weather"
      ]
     ],
     "n": []
    },
    {
-    "t": "Specialists run in a fixed order",
+    "t": "Flight, hotel and weather run in parallel",
+    "e": [],
+    "n": [
+     "wf_flight",
+     "wf_hotel",
+     "wf_weather"
+    ]
+   },
+   {
+    "t": "The join waits for every branch",
     "e": [
      [
       "wf_flight",
-      "wf_hotel"
+      "wf_gather"
      ],
      [
       "wf_hotel",
-      "wf_weather"
+      "wf_gather"
      ],
      [
       "wf_weather",
-      "wf_budget"
-     ],
+      "wf_gather"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The budget agent uses their results",
+    "e": [
      [
-      "wf_budget",
-      "wf_itinerary"
+      "wf_gather",
+      "wf_budget"
      ]
     ],
     "n": []
@@ -460,8 +540,26 @@
     "t": "The itinerary agent writes a draft",
     "e": [
      [
+      "wf_budget",
+      "wf_itinerary"
+     ],
+     [
+      "wf_gather",
+      "wf_itinerary"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "A critic checks it, with at most one revision",
+    "e": [
+     [
       "wf_itinerary",
-      "wf_human"
+      "wf_critic"
+     ],
+     [
+      "wf_critic",
+      "wf_itinerary"
      ]
     ],
     "n": []
@@ -469,6 +567,10 @@
    {
     "t": "The graph pauses for a person",
     "e": [
+     [
+      "wf_critic",
+      "wf_human"
+     ],
      [
       "wf_human",
       "wf_checkpointer"
@@ -499,7 +601,7 @@
     "n": []
    },
    {
-    "t": "The final plan is checked on the way out",
+    "t": "The final plan gets sources and an output check",
     "e": [
      [
       "wf_final",
@@ -524,16 +626,24 @@
     "e": [
      [
       "e_traveller",
-      "e_api_travel"
+      "e_api"
      ]
     ],
     "n": []
    },
    {
-    "t": "The graph starts a run",
+    "t": "The API answers at once and queues the run",
     "e": [
      [
-      "e_api_travel",
+      "e_api",
+      "e_traveller"
+     ],
+     [
+      "e_api",
+      "e_executor"
+     ],
+     [
+      "e_executor",
       "e_guard"
      ]
     ],
@@ -564,11 +674,19 @@
     "n": []
    },
    {
-    "t": "The flight agent queries AviationStack",
+    "t": "Flight, hotel and weather agents run at the same time",
     "e": [
      [
       "e_supervisor",
       "e_flight"
+     ],
+     [
+      "e_supervisor",
+      "e_hotel"
+     ],
+     [
+      "e_supervisor",
+      "e_weather"
      ],
      [
       "e_flight",
@@ -579,32 +697,8 @@
       "aviationstack_api"
      ],
      [
-      "e_flight",
-      "haiku"
-     ]
-    ],
-    "n": []
-   },
-   {
-    "t": "The hotel agent searches Tavily",
-    "e": [
-     [
-      "e_flight",
-      "e_hotel"
-     ],
-     [
       "e_hotel",
       "tavily"
-     ]
-    ],
-    "n": []
-   },
-   {
-    "t": "The weather agent asks its own MCP server",
-    "e": [
-     [
-      "e_hotel",
-      "e_weather"
      ],
      [
       "e_weather",
@@ -621,6 +715,14 @@
     "t": "The budget agent checks the cost",
     "e": [
      [
+      "e_flight",
+      "e_budget"
+     ],
+     [
+      "e_hotel",
+      "e_budget"
+     ],
+     [
       "e_weather",
       "e_budget"
      ],
@@ -632,7 +734,7 @@
     "n": []
    },
    {
-    "t": "Sonnet writes the draft itinerary",
+    "t": "Sonnet writes the draft and Haiku reviews it",
     "e": [
      [
       "e_budget",
@@ -641,15 +743,23 @@
      [
       "e_itinerary",
       "sonnet"
+     ],
+     [
+      "e_itinerary",
+      "e_critic"
+     ],
+     [
+      "e_critic",
+      "haiku"
      ]
     ],
     "n": []
    },
    {
-    "t": "The run pauses and the draft goes back",
+    "t": "The run pauses; the browser has been polling",
     "e": [
      [
-      "e_itinerary",
+      "e_critic",
       "e_human"
      ],
      [
@@ -657,12 +767,8 @@
       "e_checkpointer"
      ],
      [
-      "e_human",
-      "e_api_travel"
-     ],
-     [
-      "e_api_travel",
-      "e_traveller"
+      "e_traveller",
+      "e_api"
      ]
     ],
     "n": []
@@ -672,11 +778,11 @@
     "e": [
      [
       "e_traveller",
-      "e_api_approve"
+      "e_api"
      ],
      [
-      "e_api_approve",
-      "e_checkpointer"
+      "e_api",
+      "e_executor"
      ],
      [
       "e_checkpointer",
@@ -698,10 +804,10 @@
      ],
      [
       "e_final",
-      "e_api_approve"
+      "e_checkpointer"
      ],
      [
-      "e_api_approve",
+      "e_api",
       "e_traveller"
      ]
     ],
@@ -729,7 +835,7 @@
     "n": []
    },
    {
-    "t": "Layer 2: managed filters, if configured",
+    "t": "Layer 2: managed filters, at a pinned version",
     "e": [
      [
       "g_rules",
@@ -826,6 +932,20 @@
   "title": "Identity, secrets and trust boundaries",
   "steps": [
    {
+    "t": "Travellers sign in; every run has an owner",
+    "e": [
+     [
+      "i_callers",
+      "i_cognito"
+     ],
+     [
+      "i_callers",
+      "i_app"
+     ]
+    ],
+    "n": []
+   },
+   {
     "t": "Locally: a dedicated IAM user",
     "e": [
      [
@@ -840,7 +960,7 @@
     "n": []
    },
    {
-    "t": "In AWS: a task role, with no keys at all",
+    "t": "In AWS: roles, with no keys at all",
     "e": [
      [
       "task_role",
@@ -864,7 +984,7 @@
     "n": []
    },
    {
-    "t": "Tool keys: .env locally, Secrets Manager in AWS",
+    "t": "Tool keys: .env locally, write-only secrets in AWS",
     "e": [
      [
       "i_envfile",
@@ -906,7 +1026,7 @@
     "n": []
    },
    {
-    "t": "Errors and the image give nothing away",
+    "t": "Errors, logs and the image give nothing away",
     "e": [
      [
       "i_app",
@@ -971,7 +1091,7 @@
     "n": []
    },
    {
-    "t": "CI on every pull request (designed)",
+    "t": "CI on every pull request",
     "e": [
      [
       "q_developer",
@@ -993,10 +1113,10 @@
     "n": []
    },
    {
-    "t": "Build and ship (designed)",
+    "t": "Build and ship with the runbooks",
     "e": [
      [
-      "gha",
+      "q_developer",
       "ecr"
      ],
      [

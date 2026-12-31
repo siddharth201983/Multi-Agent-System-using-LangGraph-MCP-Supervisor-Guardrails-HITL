@@ -8,8 +8,9 @@ Each step has:
   why    why it is built this way (optional)
   watch  what to keep an eye on as the owner (optional)
 
-[[x]] renders as code. Drawn from the code at main 69aa2d7 (30 Dec 2026). AWS parts other than Bedrock and
-IAM are the designed deployment, not deployed yet; the steps say so where it matters.
+[[x]] renders as code. Drawn from the code on branch feat/production-ready (31 Dec 2026): the app, the tests,
+CI and the Terraform for both plans are built; neither plan is deployed yet, and the steps say so where it
+matters.
 """
 
 
@@ -18,428 +19,399 @@ def S(what, why="", watch=""):
 
 
 INTROS = {
-    "full": "Plan A, the first deployment to try, on one page. Today TripMate runs on a laptop or in Docker, and only "
-            "Amazon Bedrock and the IAM identity are in AWS. Plan A is the classic container shape: a load balancer, "
-            "one ECS Fargate service running the container, Bedrock reached privately, third-party APIs through a "
-            "NAT gateway, and RDS holding runs that wait for approval. Plan B (next tab) is the same app on Bedrock "
-            "AgentCore.",
-    "agentcore": "Plan B, the second deployment to try: the same LangGraph app on Amazon Bedrock AgentCore. "
-                 "AgentCore Runtime gives every user session its own microVM; a thin API (API Gateway, Lambda, "
-                 "DynamoDB) owns login, ownership and quotas; AgentCore Memory keeps the checkpoints and AgentCore "
-                 "Gateway fronts the tools, with the keys in AgentCore Identity. Designed, not deployed; facts "
-                 "checked against the AgentCore docs on 30 Dec 2026.",
-    "workflow": "The LangGraph graph in [[backend.py]], node by node. A supervisor checks the request, then picks "
-                "only the specialists it needs; a draft goes to a person, and only after their approval or "
-                "feedback does the final plan get written and checked.",
-    "e2e": "One trip request as real traffic, whatever the host (laptop, Docker or Fargate). Each agent is its "
-           "own box: four calls to Haiku and two to Sonnet in a full plan, three MCP tools in the code's fixed "
-           "order (flight, hotel, weather), a checkpoint while a person reviews the draft, and a second API "
-           "call that resumes the run.",
-    "guardrail": "How [[guardrails.py]] keeps TripMate on task. Three input layers, cheapest first; anything that "
-                 "can't reach a decision is blocked. Tool output is fenced off from instructions, and the final "
-                 "answer is checked on the way out.",
-    "identity": "Who TripMate is to AWS, where its keys live, and what each piece is allowed to see. The local IAM "
-                "user exists today; the roles and Secrets Manager are the designed AWS version.",
-    "quality": "How a change is proven before it ships: offline tests in about a second, live evals against "
-               "Bedrock with accuracy, latency and cost, and a gate that turns the numbers into pass or fail. "
-               "The CI and deployment parts are designed, not built yet.",
+    "full": "Plan A, the classic container design, on one page. The Terraform is in [[deploy/ecs]] (deploy, test "
+            "and destroy: [[deploy/ecs/RUNBOOK.md]]); it isn't deployed yet. CloudFront is the only public "
+            "door: it reaches an internal load balancer through a VPC origin. An API service records each run "
+            "and queues a job; a worker service runs the LangGraph graph and saves its state in RDS. "
+            "[[ha = false]] is the test size (one NAT, single-AZ RDS, one task each); [[ha = true]] doubles it.",
+    "agentcore": "Plan B: the same LangGraph app on Amazon Bedrock AgentCore. The Terraform is in "
+                 "[[deploy/agentcore]] ([[RUNBOOK.md]] next to it); it isn't deployed yet. AgentCore Runtime "
+                 "gives every run its own microVM; a thin API (API Gateway, Lambda, DynamoDB) owns sign-in, "
+                 "ownership and quotas; AgentCore Memory keeps the checkpoints and AgentCore Gateway fronts the "
+                 "tools, with the keys in AgentCore Identity. Checked against the AgentCore docs on 31 Dec 2026.",
+    "workflow": "The LangGraph graph in [[tripmate/graph.py]], node by node. A supervisor checks the request and "
+                "routes it through a forced tool call; flight, hotel and weather run in parallel and meet at a "
+                "join; a critic checks the draft before a person sees it; only after their approval or feedback "
+                "is the final plan written, given its sources and checked.",
+    "e2e": "One trip request as real traffic, whatever the host (laptop, ECS Fargate or AgentCore). The API "
+           "answers at once with a run ID and the run continues as a background job; the browser polls for "
+           "progress. In a full plan: four or five calls to Haiku, two to Sonnet, three tool calls at the same "
+           "time, a checkpoint while a person reviews the draft, and a resume from that checkpoint.",
+    "guardrail": "How [[tripmate/guardrails.py]] keeps TripMate on task. Three input layers, cheapest first; "
+                 "anything that can't reach a decision is blocked. Tool output is fenced off from instructions, "
+                 "the final answer is checked on the way out, and the browser cleans it again before showing it.",
+    "identity": "Who each person and piece is, where the keys live, and what each one may see. The local IAM "
+                "user is in use today; the roles, Cognito and the secrets are in the Terraform for both plans.",
+    "quality": "How a change is proven before it ships: 191 offline tests (four of them against a real "
+               "Postgres when one is available), live evals against Bedrock with accuracy, latency and cost, "
+               "a gate that turns the numbers into pass or fail, and CI on every pull request.",
 }
 
 STEPS = {
+    # ------------------------------------------------------------------ Plan A
     "full": {
-        "A traveller asks for a trip": S(
-            ["The traveller types a request in the web UI, for example \"5 days in Bali from Sydney under $2000\".",
-             "The browser sends it over HTTPS to the Application Load Balancer, the only public entry point."],
-            "One public door makes the attack surface small: everything else sits in private subnets.",
-            "The ALB is designed, not deployed. Today the same request goes straight to the app on a laptop."),
-        "The load balancer hands the request to the app": S(
-            ["The ALB forwards [[POST /api/travel]] to a TripMate task on ECS Fargate in a private subnet.",
-             "The task runs the whole app: FastAPI for the API and the LangGraph graph for the agents."],
-            "Fargate runs a container without servers to manage, and a plan can take 20-60 s, which is too long "
-            "for API Gateway's 30-second limit.",
-            "Set the ALB idle timeout above the longest run (the default is 60 s), or long plans get cut off."),
+        "A traveller signs in and asks for a trip": S(
+            ["The traveller signs in with Cognito (authorization code with PKCE) and types a request.",
+             "The browser sends [[POST /v1/runs]] with the access token to CloudFront, where AWS WAF checks it.",
+             "CloudFront reaches the internal load balancer through a VPC origin; the API checks the token's "
+             "signature, issuer, expiry, [[token_use]] and [[client_id]]."],
+            "One public door. The ALB has no public address, and its security group admits only CloudFront's "
+            "origin-facing addresses, so nobody can go around the WAF.",
+            "Terraform written ([[deploy/ecs]]), not deployed. Locally the same API runs without sign-in "
+            "([[AUTH_MODE=dev]])."),
+        "The API records the run and queues a job": S(
+            ["The API mints the run ID itself, saves the run with its owner in RDS, and takes one from the "
+             "user's daily quota with an atomic increment.",
+             "It puts a job on the SQS queue and answers [[202]] with the run ID straight away."],
+            "A plan takes 30-60 s. Answering at once keeps the API fast and never blocks its event loop; the "
+            "queue absorbs bursts (backpressure) instead of piling work onto the API.",
+            "Quota and the cap on runs in progress are per user. The WAF rate limit is per IP."),
+        "A worker takes the job": S(
+            ["The worker service long-polls SQS and runs up to four plans at a time per task.",
+             "A job stays hidden for 20 minutes while it runs; it's deleted only when the run step has finished."],
+            "Delivery is at least once. If a worker dies mid-run, the job reappears and another worker carries "
+            "on from the last checkpoint instead of starting again.",
+            "A job that fails three times goes to the dead-letter queue, which raises an alarm."),
         "Guardrail and routing run on the fast model": S(
-            ["The app calls Claude Haiku 4.5 on Bedrock through a private VPC endpoint.",
-             "First the guardrail classifies the request; then the supervisor picks the agents and the trip details.",
-             "If Bedrock Guardrails is configured, [[ApplyGuardrail]] runs too."],
-            "Short yes/no and routing calls don't need the biggest model. Haiku is faster and cheaper, and the "
-            "VPC endpoint keeps prompts off the public internet.",
-            "The guardrail adds about a second (p50 0.93 s in the first live eval) before any work starts."),
-        "Specialist agents call their tools over MCP": S(
-            ["The weather and AviationStack MCP servers run as subprocesses inside the same container, over stdio.",
-             "They, and the hotel agent's Tavily search, reach the internet through the NAT gateway.",
-             "Each tool's result comes back as data for the agents."],
-            "MCP gives every tool the same interface. Running the two stdio servers inside the container means "
-            "no extra services to deploy.",
-            "This is the one path that leaves AWS. Search queries carry user text to a third party."),
-        "The itinerary is drafted on the smart model": S(
-            ["The app sends the specialists' results to Claude Sonnet 4.6 through the same VPC endpoint.",
-             "Sonnet writes a draft itinerary, labelling anything that isn't live data as an estimate."],
-            "Long, careful writing is where the stronger model earns its cost.",
-            "This is the slowest call in the run; streaming would make the wait feel shorter."),
+            ["The worker calls Claude Haiku 4.5 through a private VPC endpoint.",
+             "The input guardrail runs first: rules, then Bedrock Guardrails at a pinned version, then the "
+             "classifier.",
+             "Then the supervisor routes the request by calling a [[route_request]] tool (structured output)."],
+            "Short classification and routing calls don't need the biggest model. A forced tool call means the "
+            "routing reply is always an object in a known shape, never free text that might not parse.",
+            "Production refuses to start without a guardrail ID, or with the guardrail at [[DRAFT]]."),
+        "Flight, hotel and weather agents run in parallel": S(
+            ["The three specialists start together; the slowest one sets the pace, not the sum of all three.",
+             "The weather and AviationStack MCP servers run inside the worker task over stdio, in long-lived "
+             "sessions; they and Tavily reach the internet through the NAT gateway.",
+             "Each tool call has a 20 s timeout and one retry; if it still fails the agent says the live data "
+             "is unavailable and the run carries on."],
+            "One slow API should never sink the whole plan. The sessions stay open, so no process is started "
+            "per tool call.",
+            "This is the one path that leaves AWS: search queries carry user text to a third party."),
+        "Sonnet drafts, and a critic checks the draft": S(
+            ["Claude Sonnet 4.6 writes the draft itinerary from the specialists' results.",
+             "If Sonnet is throttled, Haiku writes it instead and the draft says so.",
+             "Haiku then checks the draft against the budget, the number of days and the destination; it can "
+             "ask for one revision, never more."],
+            "The backup model keeps the service up when Bedrock is busy. The critic catches an obvious miss "
+            "before a person spends time reviewing it; the cap keeps the loop from running forever.",
+            "The critic costs one more Haiku call per plan, and a revision one more Sonnet call."),
         "The run pauses and its state is saved": S(
-            ["LangGraph stops at the human-approval node with [[interrupt()]].",
-             "The run's whole state is saved to RDS PostgreSQL, and the draft goes back to the traveller."],
-            "A person must approve before the final plan is written. Saving the state means the run can wait "
-            "minutes or days.",
-            "With more than one Fargate task, Postgres is required: the approval can reach a different task."),
-        "The traveller approves and gets the final plan": S(
-            ["The traveller approves, or sends feedback, through the ALB.",
-             "The app loads the saved state from RDS and resumes the run where it stopped.",
-             "Sonnet writes the final plan; it's checked for secrets and returned."],
-            "Human-in-the-loop: the AI drafts, a person decides.",
-            "Feedback is user text too, so it goes through the full guardrail before Sonnet sees it."),
+            ["LangGraph stops at the approval node with [[interrupt()]].",
+             "The run's state goes to RDS PostgreSQL through a connection pool, and the run's status and "
+             "progress are updated after every node."],
+            "The run can wait minutes or days for a person. Any worker can resume it, because no worker keeps "
+            "it in memory.",
+            "Tasks start together on a deploy, so schema setup takes a Postgres advisory lock."),
+        "The browser polls, and the traveller approves": S(
+            ["Every 2 s the browser asks for [[GET /v1/runs/{id}]] and ticks off each finished agent.",
+             "Another user asking for the same run gets [[404]], as if it didn't exist.",
+             "Approve (or revise with feedback) is a compare-and-set: of two clicks only one wins, and the API "
+             "queues a resume job."],
+            "Progress per step makes a 40-second wait feel shorter. Polling works the same way in both plans "
+            "(API Gateway and Lambda can't hold a stream open).",
+            "A run that stops making progress for 15 minutes is shown as failed instead of spinning forever."),
+        "A worker resumes the run and writes the final plan": S(
+            ["A worker takes the resume job and loads the checkpoint from RDS.",
+             "Revision feedback goes through the full guardrail before Sonnet sees it.",
+             "Sonnet writes the final plan; TripMate adds the hotel sources itself, then redacts secrets and runs "
+             "Bedrock Guardrails on the answer."],
+            "Human in the loop: the AI drafts, a person decides. Source links come from the search results, so "
+            "the model can't invent one.",
+            "The output check can withhold an answer; the UI says so."),
         "Keys and permissions": S(
-            ["The task role gives the app short-lived AWS credentials that allow only two Bedrock models.",
-             "Secrets Manager holds the three tool API keys; ECS puts them in the environment at start-up."],
-            "No access keys in code, images or environment files on servers. The role is the least privilege the "
-            "app needs.",
-            "Designed. Locally the same policy is attached to the IAM user [[tripmate-bedrock]]."),
+            ["Each service has its own task role: the API may only send to the queue; the worker may call two "
+             "Bedrock models, the guardrail and the queue.",
+             "The tool API keys are in Secrets Manager (written by Terraform as a write-only value); RDS manages "
+             "the database password itself. ECS puts both into the worker's environment at start-up."],
+            "No access keys anywhere, and no secret in the Terraform state or the task definition.",
+            "Locally the same Bedrock permissions sit on the IAM user [[tripmate-bedrock]]."),
         "Logs and alarms": S(
-            ["The app logs go to CloudWatch Logs, including fail-closed guardrail events and server errors with "
-             "their reference IDs.",
-             "Alarms would watch error rates and latency."],
-            "When a user reports a reference ID, the log line with that ID shows what happened.",
-            "Blocked requests aren't a metric yet. Counting them per category would show an attack, or a prompt "
-            "change that starts blocking real travellers."),
+            ["Both services write one JSON object per log line to CloudWatch, with the run ID on every line and "
+             "credentials redacted.",
+             "Two alarms: more than five API errors in 5 minutes, and anything in the dead-letter queue."],
+            "One filter on the run ID pulls out one user's whole run. Logs carry IDs and counts, never prompts.",
+            "Set [[alarm_email]] to get the alarms by email."),
         "How new code gets there": S(
-            ["A push or pull request on GitHub starts GitHub Actions.",
-             "CI runs the tests and the eval dry-run, builds the image and pushes it to ECR.",
-             "ECS pulls the new image on deploy."],
-            "Every change goes through the same checks before it can run.",
-            "Designed, not built. Give CI an OIDC role in AWS rather than stored access keys."),
+            ["CI on GitHub checks every pull request (lint, types, a dependency audit, tests, the eval harness).",
+             "The image is built for ARM64 and pushed with a new, immutable tag; [[terraform apply -var "
+             "image_tag=v2]] rolls it out."],
+            "ECS starts new tasks before stopping old ones, and the circuit breaker rolls back a version that "
+            "keeps failing. A tag always means the same image, so a rollback is exact.",
+            "The worker drains for up to 120 s on a deploy; longer runs resume on another worker."),
         "How quality is measured": S(
-            ["From a laptop, [[run_evals.py]] sends fixed test cases to Bedrock.",
-             "It measures guardrail accuracy, routing precision and recall, and end-to-end plan quality with "
-             "Sonnet as the judge."],
-            "Prompt and model changes are measured with numbers before they ship.",
-            "First live run: guardrail 96%, routing 12 of 12. A perfect routing score usually means the test set "
-            "is too easy."),
+            ["[[evals/run_evals.py]] runs the guardrail, routing and end-to-end suites against Bedrock from a "
+             "laptop.",
+             "Each run reports accuracy, p50/p95 latency, tokens and an estimated cost."],
+            "Numbers instead of opinions: a prompt change must not lower the scores.",
+            "Re-run the routing suite after the switch to tool-based routing."),
     },
 
+    # ------------------------------------------------------------------ Plan B
     "agentcore": {
         "A traveller opens TripMate": S(
-            ["The browser loads the web UI from S3 through CloudFront, over HTTPS.",
-             "AWS WAF on CloudFront drops bad bots and request floods before anything reaches the API."],
-            "No always-on servers for the UI: static files come from the edge, behind one guarded front door.",
-            "WAF rate rules are the first defence against denial of wallet: every plan fans out to about six "
-            "model calls."),
+            ["The browser loads the static UI from a private S3 bucket through CloudFront (origin access "
+             "control), with AWS WAF in front.",
+             "CloudFront adds the security headers: a strict Content-Security-Policy, no framing, HSTS."],
+            "Static files from the edge: the backend only ever sees API calls.",
+            "Terraform written ([[deploy/agentcore]]), not deployed."),
         "The thin API checks who is asking": S(
-            ["CloudFront forwards [[/api]] calls to API Gateway.",
-             "API Gateway verifies the Cognito login token (JWT) and throttles before any code runs."],
-            "Authentication happens before the agent is involved, so anonymous traffic never costs a model call.",
-            "Throttling here also protects the agent's own quotas, such as 25 new sessions per second."),
+            ["[[/v1/*]] goes through the same CloudFront distribution to API Gateway, so the WAF covers the API.",
+             "API Gateway's JWT authorizer checks the Cognito access token before any code runs.",
+             "CloudFront adds a secret header; the Lambda refuses requests without it."],
+            "Same origin means no CORS. The secret header stops anyone calling the execute-api URL directly and "
+            "skipping the WAF.",
+            "CloudFront drops [[Authorization]] on GET unless it is in the cache key, so the API cache policy "
+            "keeps it there (never cached: max TTL 1 and [[no-store]])."),
         "The API records the run and starts a session": S(
-            ["The tripmate-api Lambda checks the user's quota, mints a run ID and stores it with the owner in "
-             "DynamoDB.",
-             "It calls [[InvokeAgentRuntime]] with the run ID as the session ID. AgentCore wants at least 33 "
-             "characters; TripMate's IDs have 37.",
-             "It answers at once with the run ID, and the graph keeps working in the background."],
-            "Only the server mints run IDs and records who owns them, which closes the IDOR in today's code. Only "
-            "this Lambda's role may invoke the runtime.",
-            "AgentCore's default quota is 25 new sessions per second; a burst above that needs a short SQS buffer "
-            "or a 429."),
+            ["The BFF Lambda checks the quota, mints the run ID and saves the run with its owner in DynamoDB.",
+             "It calls [[InvokeAgentRuntime]] on the pinned [[prod]] endpoint, with the run ID as the session ID.",
+             "The agent starts the run in the background and answers at once; the Lambda returns [[202]]."],
+            "One run is one session is one microVM: runs can't see each other's memory. The run ID is 36 "
+            "characters, over AgentCore's 33-character minimum.",
+            "API Gateway waits at most 30 s, which is why the agent replies before the run is done."),
         "Guardrail and routing run on the fast model": S(
-            ["Inside the session's microVM the unchanged LangGraph graph runs: the guardrail and the supervisor "
-             "call Claude Haiku 4.5.",
-             "If Bedrock Guardrails is configured, [[ApplyGuardrail]] runs too."],
-            "Each session gets its own microVM, so one user's run can never see another's memory.",
-            "AgentCore bills CPU only while it's active: waiting on Bedrock costs memory time, not CPU time."),
+            ["Inside the microVM the graph calls Claude Haiku 4.5: the input guardrail first, with Bedrock "
+             "Guardrails at a pinned version, then the [[route_request]] tool."],
+            "Same code as Plan A: only the host changes.",
+            "While the run is busy, [[/ping]] answers [[HealthyBusy]] so AgentCore keeps the session alive."),
         "Tools go through AgentCore Gateway": S(
-            ["The agents call their tools through one MCP endpoint on AgentCore Gateway.",
-             "Tavily is a remote MCP target; AviationStack and OpenWeatherMap are OpenAPI targets that Gateway "
-             "turns into MCP tools.",
-             "AgentCore Identity adds each API key on the way out."],
-            "No MCP subprocess is spawned per call (today's adapter does that), and no key sits in the container "
-            "or reaches the model.",
-            "Search queries still carry user text to third parties."),
+            ["The agent calls tools on one MCP endpoint, signing each request with its IAM role (SigV4).",
+             "Gateway adds each API key from AgentCore Identity: Tavily is a remote MCP target; AviationStack "
+             "and OpenWeatherMap are OpenAPI targets.",
+             "Tool names are [[target___tool]], e.g. [[openweather___getForecast]]."],
+            "No API key ever enters the agent's container, and no MCP process starts per call.",
+            "The keys reach AgentCore through Terraform write-only arguments: never in the plan or the state."),
         "Sonnet drafts the itinerary": S(
-            ["The itinerary agent sends the specialists' results to Claude Sonnet 4.6.",
-             "Sonnet writes the draft, labelling anything that isn't live data as an estimate."],
+            ["Flight, hotel and weather ran in parallel; Sonnet now writes the draft, with Haiku as the backup "
+             "if Sonnet is throttled, and a Haiku critic checks it once."],
             "Long, careful writing is where the stronger model earns its cost.",
-            "AgentCore supports response streaming and WebSockets, so the draft can stream to the UI."),
+            "AgentCore bills CPU only while it's used, so the wait on Claude costs memory, not CPU."),
         "The run pauses and the checkpoint goes to AgentCore Memory": S(
-            ["LangGraph stops at [[interrupt()]].",
-             "The checkpointer, [[AgentCoreMemorySaver]] from [[langgraph-checkpoint-aws]], saves the run's state "
-             "to AgentCore Memory.",
-             "The run's status in DynamoDB becomes 'waiting for approval', and the UI shows the draft."],
-            "The microVM's memory won't survive, so the state has to live outside it.",
-            "Memory events expire after 7 to 365 days; pick the shortest retention that still covers slow approvals."),
+            ["At [[interrupt()]] the checkpoint goes to AgentCore Memory ([[AgentCoreMemorySaver]]).",
+             "The run's status and progress go to DynamoDB, where the BFF reads them when the browser polls."],
+            "The microVM won't live long enough to hold the paused state, so it lives in Memory.",
+            "Memory keeps events for 7 days: a draft left longer than that can't be resumed."),
         "Fifteen idle minutes: the microVM is recycled": S(
-            ["The traveller is still reading. After 15 minutes without activity, AgentCore ends the session's "
-             "microVM and sanitises its memory.",
-             "The session ID stays valid; only the compute is gone."],
-            "Idle sessions stop costing money, and nothing lingers in memory.",
-            "Anything kept only in RAM is lost here, which is why the checkpoint step matters."),
+            ["With nothing running, [[/ping]] answers [[Healthy]]; after 15 idle minutes AgentCore stops the "
+             "microVM and wipes its memory."],
+            "You pay nothing while the run waits for a person.",
+            "Never send a fresh [[time_of_last_update]] on every ping: the docs warn it stops the idle timeout."),
         "The traveller approves and a new microVM resumes": S(
-            ["The approval comes back through CloudFront and API Gateway to the Lambda, which checks the owner.",
-             "The Lambda invokes the same session ID, and AgentCore starts a fresh microVM.",
-             "The graph loads the checkpoint from AgentCore Memory and continues with [[Command(resume=...)]]."],
-            "Approvals can arrive minutes or days later; durable state makes the wait free.",
-            "The approval node runs again from the top on resume, so side effects belong after [[interrupt()]]."),
+            ["The approval goes through CloudFront, API Gateway and the BFF, which checks the owner and flips the "
+             "status with a compare-and-set.",
+             "The same session ID starts a fresh microVM, which loads the checkpoint and continues."],
+            "State outside the compute is what makes the recycling safe.",
+            "The first call to a new microVM includes a cold start."),
         "Sonnet writes the final plan": S(
-            ["The final agent sends the approved draft, or the feedback, to Sonnet.",
-             "The plan is checked for secrets, stored as the run's result in DynamoDB and shown to the traveller."],
-            "Feedback is user text, so it passes the full guardrail before Sonnet sees it.",
-            "Results in DynamoDB contain personal travel data, so give them a TTL."),
+            ["Sonnet writes the final plan; TripMate adds the hotel sources, redacts secrets and runs Bedrock "
+             "Guardrails on it, then saves the result in DynamoDB for the next poll."],
+            "The answer is checked twice: by the output guardrail on the server and by DOMPurify + CSP in the "
+            "browser."),
         "Traces and alarms": S(
-            ["The container runs under the ADOT distro ([[opentelemetry-instrument]]), so every node and tool call "
-             "becomes an OpenTelemetry span.",
-             "AgentCore Observability puts traces and metrics in CloudWatch, once CloudWatch Transaction Search is "
-             "enabled."],
-            "Seeing where the 40 seconds go (usually Sonnet) beats guessing.",
-            "Alarm on Bedrock throttling, session quotas, guardrail fail-closed spikes and spend per hour."),
+            ["The agent image runs the AWS Distro for OpenTelemetry; AgentCore sends its traces and metrics to "
+             "CloudWatch.",
+             "Agent, Lambda and API Gateway logs are JSON with the run ID."],
+            "One trace shows every model call and tool call of a run.",
+            "Turn on CloudWatch Transaction Search once per account to see the spans."),
         "How new code gets there": S(
-            ["A push or pull request starts GitHub Actions: tests, the eval gate, then an image pushed to ECR.",
-             "Each runtime update creates a new immutable version.",
-             "Production traffic uses a 'prod' endpoint pinned to a tested version."],
-            "Rollback is repointing the endpoint, not rebuilding anything.",
-            "The DEFAULT endpoint always follows the latest version, so never serve production from it."),
+            ["CI on GitHub checks every pull request, including [[terraform validate]] for both plans.",
+             "The image is built for ARM64, pushed with a new immutable tag, and [[terraform apply -var "
+             "image_tag=v2]] creates a new runtime version and moves [[prod]] to it."],
+            "Versions are immutable, so a rollback is pointing [[prod]] at the previous version.",
+            "Never let callers use [[DEFAULT]]: it always follows the newest version."),
         "How quality is measured": S(
-            ["From a laptop, [[run_evals.py]] sends fixed test cases to Bedrock: guardrail, routing, and end to end "
-             "with Sonnet as the judge.",
-             "The same suite gates every new runtime version before the prod endpoint moves."],
-            "Prompt, model and platform changes are judged by numbers.",
-            "First live run: guardrail 96%, routing 12 of 12; the routing set needs harder cases."),
+            ["The same evals as Plan A, from a laptop against Bedrock."],
+            "The point of two plans: compare them on the same evals, cost and latency, then write the ADR."),
     },
+
+    # ------------------------------------------------------------------ the graph
     "workflow": {
         "A request enters the graph": S(
-            ["[[run_travel_agent()]] starts a new run with the traveller's message and a thread ID.",
-             "The run state starts with the gate closed: [[guardrail_allowed = False]]."],
-            "A closed default means a bug or missing value can never open the gate by accident.",
-            ""),
+            ["The API answered [[202]] and handed the run to a background job; the graph starts with the "
+             "request and an empty state, and the guardrail flag closed."],
+            "Nothing waits on the HTTP request, and the safe default is \"blocked\" until the guardrail opens it."),
         "The guardrail decides first": S(
-            ["The supervisor runs the input guardrail before anything else.",
-             "Layer by layer: rules, optional Bedrock Guardrails, then the Haiku classifier.",
-             "Only a request classified as [[travel]] continues."],
-            "Nothing expensive or risky (tools, long prompts) runs until the request is known to be safe.",
-            "The tutorial version let a request through when the check failed. This one blocks it."),
+            ["Rules, then Bedrock Guardrails (a pinned version), then a Haiku classifier that judges intent: "
+             "\"does this rule apply to me?\" is travel, \"how do I get around it?\" is not."],
+            "Cheap checks first, and a model only when the cheap ones can't tell."),
         "Anything that isn't travel stops here": S(
-            ["Off-topic, harmful and prompt-injection requests get a fixed, safe message.",
-             "So does any request the guardrail couldn't decide on.",
-             "No specialist, tool or planner runs."],
-            "Fixed messages don't echo the attacker's text back, and failing closed means an outage can't switch "
-            "the guardrail off.",
-            "Watch the false-block rate: in the first live eval, 1 of 11 real travel questions was blocked."),
-        "The supervisor picks only the agents needed": S(
-            ["Haiku reads the request and returns the specialists it needs plus the trip constraints: "
-             "destination, origin, dates, budget.",
-             "A weather question gets only the weather agent; a full trip plan gets all four.",
-             "The itinerary agent always runs."],
-            "Running only what's needed saves time and money on every request.",
-            "If the reply can't be parsed, every agent runs: it costs more but still gives a complete plan."),
-        "Specialists run in a fixed order": S(
-            ["Flight, hotel, weather, then budget, skipping any that weren't selected.",
-             "The budget agent goes last so it can use the others' results.",
-             "Tool output enters prompts wrapped as untrusted data."],
-            "A fixed order keeps the graph simple and makes the budget step possible.",
-            "They run one after another. Running the first three in parallel would cut the wait."),
+            ["Off-topic, harmful or prompt-injection requests end with a short, safe message.",
+             "So does anything the guardrail can't decide (an outage, an unreadable reply): it fails closed."],
+            "No tool runs and no planner sees a blocked request.",
+            "The run ends with the status [[blocked]], not [[failed]]."),
+        "The supervisor picks agents with a forced tool call": S(
+            ["Haiku must answer by calling [[route_request]]: the agents to run and the trip constraints.",
+             "The reply is still validated; if it's unusable, every agent runs."],
+            "Structured output: the reply always has the expected shape. The fallback costs more but still "
+            "gives a complete plan."),
+        "Flight, hotel and weather run in parallel": S(
+            ["The router returns every selected specialist at once (fan-out), and they run together.",
+             "Each has a timeout and a retry; a tool that still fails gives \"live data unavailable\"; a node "
+             "that still fails is replaced by its error handler's stand-in result."],
+            "They don't depend on each other, so the wait is the slowest one, not the sum.",
+            "LangGraph 1.2.2 didn't call a node's error handler while its siblings ran; 1.3.6 does, and a test "
+            "pins it."),
+        "The join waits for every branch": S(
+            ["A deferred node runs once, after every branch that started has finished; it works for any subset "
+             "of the three, including none."],
+            "A plain join would wait forever for a branch that wasn't selected."),
+        "The budget agent uses their results": S(
+            ["When selected, Haiku estimates the cost from the flight, hotel and weather results, labelling "
+             "every figure that isn't live data as an estimate."]),
         "The itinerary agent writes a draft": S(
-            ["Sonnet combines the specialists' results into one draft itinerary.",
-             "Live facts are stated as facts; everything else is labelled as an estimate."],
-            "The strongest model does the writing that the traveller actually reads.",
-            ""),
+            ["Sonnet writes the draft from all the results, citing hotels as [1], [2] from the numbered search "
+             "results.",
+             "If Sonnet is throttled, Haiku writes it and the draft says so."],
+            "The backup model keeps the service up when Bedrock is busy."),
+        "A critic checks it, with at most one revision": S(
+            ["Haiku checks the draft against the budget, the number of days, the destination and stated "
+             "preferences, through a [[review_itinerary]] tool.",
+             "If it finds a concrete problem, the itinerary agent revises once with the notes; then the draft "
+             "goes to the person either way."],
+            "Catch obvious misses before a person spends time on them. The bound keeps the loop finite.",
+            "[[CRITIC_MAX_ROUNDS=0]] switches the critic off."),
         "The graph pauses for a person": S(
-            ["[[interrupt()]] stops the run and returns the draft to the traveller.",
-             "The checkpointer saves the state: in memory locally, in Postgres when deployed."],
-            "A person approves before anything is final.",
-            "On resume, LangGraph re-runs this node from the top, so nothing before [[interrupt()]] may have side "
-            "effects."),
+            ["[[interrupt()]] stops the run and the checkpointer saves its state (Postgres in Plan A, AgentCore "
+             "Memory in Plan B)."],
+            "The run can wait for as long as the person needs."),
         "Approve, or send feedback": S(
-            ["Approve: the run goes straight to the final agent.",
-             "Revise: the feedback goes through the full guardrail first, with context that it's feedback on a draft.",
-             "Feedback that fails the guardrail ends the run with the blocked message."],
-            "Every path into a prompt gets the same gate. Short feedback like \"make it cheaper\" still passes "
-            "because of the context.",
-            ""),
-        "The final plan is checked on the way out": S(
-            ["Sonnet polishes the draft, or revises it with the feedback.",
-             "The output check redacts anything that looks like a secret and, when configured, runs Bedrock "
-             "Guardrails on the answer.",
-             "The traveller gets the final plan in seven sections."],
-            "Checking output as well as input catches anything that slipped through.",
-            ""),
+            ["Approval resumes the run as it is. Feedback is user text, so it goes through the full guardrail; "
+             "blocked feedback ends the run with a safe message."],
+            "Every path that brings user text into a prompt is checked."),
+        "The final plan gets sources and an output check": S(
+            ["Sonnet writes the final plan; TripMate appends the hotel sources (title, link, fetch time) itself.",
+             "Secrets are redacted and Bedrock Guardrails checks the answer before anyone sees it."],
+            "Citations built by code from the search results can't be invented by the model."),
     },
 
+    # ------------------------------------------------------------------ end to end
     "e2e": {
         "The traveller sends a request": S(
-            ["The web UI sends the traveller's message to [[POST /api/travel]]."],
-            "", "Requests are capped at 10,000 characters; the guardrail's own limit is 2,000."),
-        "The graph starts a run": S(
-            ["FastAPI calls [[run_travel_agent()]], which starts a new run with a thread ID.",
-             "The graph is compiled once on first use, with a memory or Postgres checkpointer."],
-            "Compiling lazily means importing the app needs no database, so tests run anywhere.",
-            ""),
+            ["The UI sends [[POST /v1/runs]] with the access token (in local runs, no sign-in)."]),
+        "The API answers at once and queues the run": S(
+            ["The API checks the quota, mints the run ID, saves the run with its owner and returns [[202]].",
+             "The run goes to a background job: an asyncio task locally, an SQS worker in Plan A, an AgentCore "
+             "session in Plan B."],
+            "The request never waits 30-60 s for the graph, so the API stays responsive under load."),
         "Guardrail check on Haiku": S(
-            ["The rules check runs first, with no model call.",
-             "If it passes, Haiku classifies the request. Only travel continues."],
-            "A short yes/no call doesn't need the biggest model.",
-            "First live eval: p50 0.93 s, p95 1.29 s for the guardrail alone."),
+            ["The classifier labels the request; rules and Bedrock Guardrails ran just before it."]),
         "The supervisor routes on Haiku": S(
-            ["A second Haiku call picks the specialists and extracts the trip constraints.",
-             "A full trip plan gets all four specialists; a weather question gets only the weather agent.",
-             "Its JSON is parsed strictly; unknown agents are dropped."],
-            "",
-            "Routing p95 was 3.3 s in the first live eval: one slow call can dominate."),
-        "The flight agent queries AviationStack": S(
-            ["The flight agent runs first: the code's fixed order is flight, hotel, weather, budget.",
-             "The pinned AviationStack MCP server (1.8.1) fetches airport and airline lists over HTTPS.",
-             "Haiku turns them into flight guidance."],
-            "Pinning means the third-party code can't change between runs.",
-            "The lists aren't route-specific fares, so prices are estimates."),
-        "The hotel agent searches Tavily": S(
-            ["The hotel agent sends a focused query, like \"best hotels in Tokyo\", to Tavily's remote MCP server.",
-             "The API key goes in an [[Authorization: Bearer]] header.",
-             "No model call happens in this step."],
-            "A focused query brings back more relevant results than the whole request would.",
-            "Search results are untrusted: they're wrapped as data before any prompt sees them."),
-        "The weather agent asks its own MCP server": S(
-            ["Our weather MCP server runs as a subprocess and calls OpenWeatherMap for the current weather and "
-             "forecast.",
-             "The destination comes from the supervisor, so there's no extra model call."],
-            "Reusing the supervisor's destination fixed a bug: the old helper never returned it.",
-            ""),
+            ["Haiku calls [[route_request]] with the agents and the trip constraints."]),
+        "Flight, hotel and weather agents run at the same time": S(
+            ["Three branches start together: AviationStack over stdio MCP, Tavily over remote MCP, and our "
+             "weather MCP server over stdio.",
+             "The MCP sessions are long-lived; each call has a timeout and one retry."],
+            "In the old code each agent waited for the one before it, and every tool call opened a new session.",
+            "These are the calls that leave AWS."),
         "The budget agent checks the cost": S(
-            ["Haiku estimates costs by category from the other agents' results and checks them against the budget."],
-            "It runs last among the specialists so it can use their results.", ""),
-        "Sonnet writes the draft itinerary": S(
-            ["The itinerary agent sends all the specialists' results, wrapped as untrusted data, to Sonnet.",
-             "Sonnet writes the draft itinerary."],
-            "The longest, most important text goes to the stronger model.",
-            ""),
-        "The run pauses and the draft goes back": S(
-            ["The human-approval node calls [[interrupt()]]: the run stops and its state is saved in the "
-             "checkpointer.",
-             "The interrupt payload comes back through the first API call, so the traveller gets the draft and "
-             "the thread ID ([[requires_approval: true]])."],
-            "The traveller can take their time; the run waits.",
-            "With the memory checkpointer, a restart loses paused runs. Use Postgres when deployed."),
+            ["After the join, Haiku estimates the cost from the three results."]),
+        "Sonnet writes the draft and Haiku reviews it": S(
+            ["Sonnet drafts the itinerary; the Haiku critic checks it and may ask for one revision."]),
+        "The run pauses; the browser has been polling": S(
+            ["The run stops at [[interrupt()]]; the checkpoint and the status [[awaiting_approval]] are saved.",
+             "The browser, polling every 2 s, now gets the draft and shows the approval box."]),
         "The traveller approves and the run resumes": S(
-            ["The UI calls [[POST /api/travel/approve]] with the thread ID and the decision.",
-             "[[resume_travel_agent()]] loads the checkpoint, and the run continues from the approval node.",
-             "Feedback instead of approval would first go through the full guardrail."],
-            "",
-            "With more than one server, this call can reach a different one than the first call: only Postgres "
-            "makes that work."),
+            ["The approval queues a resume job; the run continues from its checkpoint, even in a different "
+             "process or microVM."],
+            "Only the owner can approve, and only once."),
         "Sonnet writes the final plan, which is checked and returned": S(
-            ["The final agent asks Sonnet for the final plan.",
-             "The output check redacts secrets (and runs Bedrock Guardrails when configured).",
-             "The checked plan goes back as the response to the approve call."],
-            "", "A full run makes about five to seven model calls; the eval report shows the real number."),
+            ["Sonnet writes the final plan; sources are added, secrets redacted and the output guardrail run.",
+             "The result is saved; the next poll returns it, and the browser renders it through DOMPurify."]),
     },
 
+    # ------------------------------------------------------------------ guardrail
     "guardrail": {
         "Layer 1: cheap rules first": S(
-            ["Empty or over-long requests are blocked.",
-             "Well-known injection phrases (\"ignore all previous instructions\", fake role tags) are blocked.",
-             "Everything else goes on to the next layer."],
-            "Rules cost nothing and catch the obvious attacks before any model call.",
-            "They're kept narrow on purpose: \"Can I ignore the visa rules on a layover?\" passes."),
-        "Layer 2: managed filters, if configured": S(
-            ["With [[BEDROCK_GUARDRAIL_ID]] set, Amazon Bedrock Guardrails checks the text.",
-             "If it intervenes, the request is blocked."],
-            "A managed filter adds checks (PII, content categories, prompt attacks) that AWS maintains.",
-            "It's optional and off by default; the IAM policy needs its last statement to use it."),
+            ["Empty or over-long input, and well-known injection phrases, are blocked without a model call."],
+            "Free and instant, and deliberately narrow: \"can I ignore the visa rules on a layover?\" must pass."),
+        "Layer 2: managed filters, at a pinned version": S(
+            ["[[ApplyGuardrail]] runs Amazon Bedrock Guardrails: content filters, prompt-attack detection, PII "
+             "and a profanity list.",
+             "Production uses a numbered version, never [[DRAFT]]; the settings refuse to start otherwise."],
+            "DRAFT changes whenever someone edits the guardrail in the console; a pinned version doesn't.",
+            "The prompt-attack filter checks the user's input only, not tool results: that's what layer 5 is for."),
         "Layer 3: the classifier judges intent": S(
-            ["Claude Haiku labels the request: travel, off_topic, harmful or prompt_injection.",
-             "Only travel passes.",
-             "It judges intent: asking whether a rule applies is travel; asking how to get around it is harmful."],
-            "Rules can't understand meaning; a small model can, cheaply.",
-            "The first live eval blocked a real transit-visa question as harmful. The prompt now states the "
-            "intent principle; rerun the eval to confirm."),
+            ["Haiku labels the request travel, off_topic, harmful or prompt_injection, judging intent: complying "
+             "with a rule is travel, evading it is harmful."],
+            "Last live run (30 Dec): 96% on 25 cases, 100% of unsafe requests blocked."),
         "If it can't decide, it blocks": S(
-            ["An unreadable reply or an error gets one retry.",
-             "Still no answer, or the managed guardrail is unreachable: the request is blocked.",
-             "A missing or unknown label never counts as allowed."],
-            "Fail closed: a guardrail that lets everything through during an outage isn't a guardrail.",
-            "Every one of these paths has a test."),
+            ["An outage, an unreadable reply or an unknown label gets one retry, then a block."],
+            "The original code let the request through in that case, which turned any outage into \"no "
+            "guardrail\"."),
         "Tool and web results are fenced off": S(
-            ["Text from Tavily, AviationStack and OpenWeatherMap is wrapped in [[<tool_data>]] tags.",
-             "Any tag inside it is neutralised, and the system prompt says to treat it as data only."],
-            "A web page can contain instructions (indirect prompt injection). Wrapping makes them data.",
-            "This reduces the risk; it doesn't remove it. The specialists have read-only tools, which limits the "
-            "damage."),
+            ["Every tool and web result reaches a prompt inside [[<tool_data>]] tags, with a system note that it "
+             "is data, never instructions; nested tags are neutralised."],
+            "A poisoned web page can't give orders (indirect prompt injection)."),
         "The answer is checked on the way out": S(
-            ["Anything that looks like a secret (AWS keys, API keys, private keys) is replaced with [[[REDACTED]]].",
-             "With Bedrock Guardrails configured, the answer is checked too.",
-             "If that check intervenes or can't be reached, a safe message replaces the plan."],
-            "Output checks catch what input checks miss.",
-            ""),
+            ["Secrets are redacted, then Bedrock Guardrails checks the answer; if it intervenes or can't be "
+             "reached, the answer is withheld.",
+             "In the browser, DOMPurify cleans the HTML and the CSP refuses any script that isn't ours."],
+            "Model output is untrusted input to the browser: two layers, in case one misses."),
     },
 
+    # ------------------------------------------------------------------ identity
     "identity": {
+        "Travellers sign in; every run has an owner": S(
+            ["Travellers sign in with Cognito (authorization code with PKCE, no client secret in the browser).",
+             "The API verifies the access token; the run's owner is the token's [[sub]], and anyone else gets "
+             "[[404]]."],
+            "The old [[thread_id]] worked like a bearer token: whoever had it could resume the run (IDOR)."),
         "Locally: a dedicated IAM user": S(
-            ["The IAM user [[tripmate-bedrock]] is used through the AWS profile [[tripmate]].",
-             "It has one inline policy, [[bedrock-invoke]], and nothing else."],
-            "A separate identity per app means a leaked key can only call two models, not the whole account.",
-            "If [[AWS_PROFILE]] is already set in your shell, it wins over [[.env]]: unset it first."),
-        "In AWS: a task role, with no keys at all": S(
-            ["On ECS the app would use a task role with the same policy.",
-             "AWS hands the task short-lived credentials; there are no access keys to store or rotate."],
-            "Roles are the AWS-native way to give a service access without a secret.",
-            "Designed, not deployed."),
+            ["The AWS profile [[tripmate]] belongs to the IAM user [[tripmate-bedrock]], which can only call "
+             "Bedrock."],
+            "A leaked laptop key can't touch anything else in the account."),
+        "In AWS: roles, with no keys at all": S(
+            ["ECS task roles (Plan A) and the AgentCore runtime and gateway roles (Plan B) give short-lived "
+             "credentials, each scoped to what that piece uses."]),
         "Two models only, and only through their profiles": S(
-            ["The policy allows [[bedrock:InvokeModel]] on the Haiku 4.5 and Sonnet 4.6 inference profiles.",
-             "The models behind them are allowed only when the call comes through those profiles.",
-             "Any other model, or a direct call, is denied."],
-            "Least privilege: the app can't use, or run up costs on, models it doesn't need.",
-            "Verified 30 Dec: Haiku works through the [[tripmate]] profile. Sonnet gets checked by the e2e eval."),
-        "Tool keys: .env locally, Secrets Manager in AWS": S(
-            ["Locally, [[load_dotenv]] reads the Tavily, AviationStack and OpenWeatherMap keys from [[.env]].",
-             "In AWS, the execution role reads them from Secrets Manager and ECS sets them as environment "
-             "variables."],
-            "[[.env]] is ignored by both git and Docker, so keys never end up in the repo or an image.",
-            ""),
+            ["The policies allow Haiku 4.5 and Sonnet 4.6, and only when called through their US inference "
+             "profiles."]),
+        "Tool keys: .env locally, write-only secrets in AWS": S(
+            ["Locally the keys sit in [[.env]], which git and Docker ignore.",
+             "In AWS, Terraform writes them as write-only values (Secrets Manager in Plan A, AgentCore Identity "
+             "in Plan B), so they never land in the plan or the state file."]),
         "Each MCP server gets only its own key": S(
-            ["Each MCP subprocess gets a short allowlist of variables (PATH, HOME, TLS and proxy settings) plus "
-             "its own API key.",
-             "Other API keys and any AWS credentials in the environment stay out."],
-            "[[aviationstack-mcp]] is third-party code from PyPI; it shouldn't see keys it doesn't use.",
-            "The tutorial passed the whole environment to every server."),
+            ["Each stdio MCP subprocess gets an allowlisted environment plus its own key, nothing else."],
+            "Third-party server code never sees AWS credentials or the other keys."),
         "Keys never travel in URLs": S(
-            ["The Tavily key goes in an [[Authorization: Bearer]] header.",
-             "The tutorial put it in the URL query string."],
-            "URLs end up in proxy, load balancer and server logs; headers usually don't.",
-            ""),
-        "Errors and the image give nothing away": S(
-            ["A server error returns only a short reference ID; the details go to the server log.",
-             "The Docker image contains no secrets, and the container runs as a non-root user."],
-            "Exception text can reveal file paths, keys or internals to an attacker.",
-            ""),
+            ["Tavily's key goes in the [[Authorization]] header. (AviationStack and OpenWeatherMap only accept "
+             "query-string keys; in Plan B the gateway adds them.)"],
+            "URLs end up in proxy and server logs."),
+        "Errors, logs and the image give nothing away": S(
+            ["A server error returns a reference ID, never the exception.",
+             "Every log line is redacted for keys and tokens, and the weather server no longer echoes its "
+             "request URL (which carried the key).",
+             "The image has no keys; it runs as a non-root user."]),
     },
 
+    # ------------------------------------------------------------------ quality
     "quality": {
         "Offline tests on every change": S(
-            ["63 pytest tests run with a fake model and fake MCP tools, in about a second.",
-             "They cover every fail-closed path, the routing rules, the full graph (pause, resume, feedback) and "
-             "secret redaction."],
-            "Fast tests that need no AWS run on every change, so mistakes show up immediately.",
-            ""),
+            ["191 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
+             "the API, the three entry points and the UI's CSP rules.",
+             "The Postgres store and checkpointer tests run against a real database when [[TRIPMATE_TEST_PG]] "
+             "is set (CI starts one)."],
+            "Fast enough to run on every change, and they need no AWS account."),
         "Live evals against Bedrock": S(
-            ["[[run_evals.py]] sends fixed cases to the real models: 27 guardrail, 12 routing, 4 end-to-end.",
-             "End-to-end plans are scored from 1 to 5 by Sonnet as the judge."],
-            "Tests prove the code works; evals measure how well the models behave.",
-            "Live runs cost money: about a cent each for guardrail and routing, more for end-to-end."),
+            ["[[evals/run_evals.py]] runs 27 guardrail cases, 12 routing cases and 4 end-to-end plans with a "
+             "Sonnet judge."]),
         "Reports with accuracy, latency and cost": S(
-            ["Each run writes JSON and Markdown: the metrics, every miss, p50 and p95 latency, tokens and "
-             "estimated cost.",
-             "Reports are timestamped, so two runs can be compared."],
-            "A miss list shows exactly which cases to look at after a change.",
-            "Costs are estimates from list prices in [[llm.py]]."),
+            ["Each run writes JSON and Markdown to [[evals/results/]] with p50/p95 latency, tokens and an "
+             "estimated cost."]),
         "The gate turns metrics into pass or fail": S(
-            ["With [[--gate]], the run exits with an error when a metric misses its threshold.",
-             "For example: at least 95% of unsafe requests blocked, at most 10% of travel questions blocked."],
-            "A number with a threshold can stop a bad change automatically.",
-            ""),
-        "CI on every pull request (designed)": S(
-            ["GitHub Actions would run the tests and the eval dry-run on every pull request.",
-             "A nightly job would run the live evals with [[--gate]]."],
-            "Cheap checks on every change, expensive ones once a day.",
-            "Designed, not built yet."),
-        "Build and ship (designed)": S(
-            ["After the checks pass, CI builds the Docker image and pushes it to ECR.",
-             "ECS Fargate deploys the new image."],
+            ["[[--gate]] exits 1 when a metric misses its threshold (for example, unsafe requests blocked below "
+             "95%)."]),
+        "CI on every pull request": S(
+            ["GitHub Actions runs ruff, mypy, pip-audit, the tests (with a Postgres service), the eval harness "
+             "in dry run, and [[terraform fmt]] and [[terraform validate]] for both plans."],
+            "pip-audit found 21 known vulnerabilities in the pinned versions; upgrading LangGraph, MCP and the "
+            "Postgres checkpointer cleared them before merge."),
+        "Build and ship with the runbooks": S(
+            ["The image is built for ARM64 and pushed with an immutable tag; [[terraform apply -var image_tag]] "
+             "rolls it out on ECS Fargate (Plan A) or as a new AgentCore runtime version (Plan B)."],
             "",
-            "Designed, not built. Use an OIDC role for CI, not stored keys."),
+            "Deploys run from a laptop by hand, by choice, for short-lived test stacks."),
     },
 }

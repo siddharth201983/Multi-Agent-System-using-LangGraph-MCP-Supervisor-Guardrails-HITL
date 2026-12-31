@@ -163,8 +163,8 @@ TEMPLATE = r"""<!doctype html>
 <header>
   <h1>TripMate: multi-agent travel planner on Amazon Bedrock · architecture and end-to-end flows</h1>
   <p>Diagrams as code (mingrammer <code style="background:#2e5486;color:#fff">diagrams</code>, cloud/architecture.py), drawn from the
-     code at main 69aa2d7 · 30 Dec 2026 · AWS parts other than Bedrock and IAM are designed, marked "(designed)", in two plans to
-     try one after the other: Plan A on ECS Fargate, then Plan B on Bedrock AgentCore</p>
+     code after the production fixes · 31 Dec 2026 · the app, CI and the Terraform for both plans are built and tested; neither plan
+     is deployed yet: Plan A on ECS Fargate (deploy/ecs), Plan B on Bedrock AgentCore (deploy/agentcore)</p>
 </header>
 <nav id="tabs"></nav>
 <main>
