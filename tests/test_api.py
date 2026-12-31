@@ -177,3 +177,19 @@ def test_cognito_mode_requires_a_valid_token(monkeypatch):
         # Another user's valid token still can't see it.
         other = {"Authorization": f"Bearer {test_auth.token(sub='user-999')}"}
         assert client.get(f"/v1/runs/{run.json()['run_id']}", headers=other).status_code == 404
+
+
+def test_a_chunked_body_without_content_length_is_still_capped(client):
+    def chunks():
+        for _ in range(20):
+            yield b"x" * 8192  # 160 KB in total, no Content-Length header
+
+    response = client.post("/v1/runs", content=chunks(), headers={"Content-Type": "application/json"})
+    assert response.status_code == 413
+
+
+def test_a_normal_body_still_reaches_the_app_after_the_size_check(client):
+    response = client.post(
+        "/v1/runs", content=b'{"message": "Plan 3 days in Tokyo"}', headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 202

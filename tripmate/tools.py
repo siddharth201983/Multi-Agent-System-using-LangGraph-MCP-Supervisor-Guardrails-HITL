@@ -116,7 +116,9 @@ def result_payload(result: Any) -> Any:
     texts = [getattr(item, "text", "") for item in (getattr(result, "content", None) or [])]
     text = "\n".join(t for t in texts if t).strip()
     if getattr(result, "isError", False):
-        raise ToolUnavailable(f"the tool returned an error: {text[:300]}")
+        from tripmate.logs import redact
+
+        raise ToolUnavailable(f"the tool returned an error: {redact(text)[:300]}")
     structured = getattr(result, "structuredContent", None)
     if structured:
         return structured

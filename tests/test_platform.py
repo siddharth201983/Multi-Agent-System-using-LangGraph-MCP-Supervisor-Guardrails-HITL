@@ -182,3 +182,55 @@ def test_the_run_id_reaches_child_tasks():
 
     asyncio.run(scenario())
     assert seen == ["run-xyz", "run-xyz"]
+
+
+# ---------- secrets never reach a log line ----------
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        (
+            "401 Client Error for url: https://api.openweathermap.org/data/2.5/weather?q=Rome&appid=abc123def456",
+            "abc123def456",
+        ),
+        ("GET https://api.aviationstack.com/v1/airports?access_key=zzz999&limit=10", "zzz999"),
+        ("headers: {'Authorization': 'Bearer eyJhbGciOi.payload.sig'}", "eyJhbGciOi.payload.sig"),
+        ("x-api-key: s3cr3tvalue", "s3cr3tvalue"),
+        ("key AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+        ("tavily said tvly-abcdefghij123", "tvly-abcdefghij123"),
+    ],
+)
+def test_redact_removes_credentials(text, secret):
+    from tripmate.logs import redact
+
+    assert secret not in redact(text)
+
+
+def test_json_logs_redact_messages_and_extras():
+    formatter = JsonFormatter()
+    record = logging.LogRecord("t", logging.WARNING, __file__, 1, "failed: %s", ("appid=SECRET1",), None)
+    record.error = "url ...?access_key=SECRET2"
+    line = formatter.format(record)
+    assert "SECRET1" not in line and "SECRET2" not in line
+
+
+def test_weather_server_errors_never_echo_the_request_url(monkeypatch):
+    import requests
+
+    from tripmate.mcp_servers import weather
+
+    class Failed:
+        status_code = 401
+
+        def raise_for_status(self):
+            raise requests.HTTPError(
+                "401 Client Error: Unauthorized for url: https://api.openweathermap.org/x?appid=SUPERSECRET",
+                response=self,
+            )
+
+    monkeypatch.setattr(weather.requests, "get", lambda *a, **k: Failed())
+    with pytest.raises(RuntimeError) as info:
+        weather._request_json("https://api.openweathermap.org/x", {"appid": "SUPERSECRET"})
+    assert "SUPERSECRET" not in str(info.value) and "HTTP 401" in str(info.value)
+    assert info.value.__cause__ is None

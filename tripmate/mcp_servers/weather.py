@@ -39,18 +39,12 @@ def _request_json(
         return response.json()
 
     except requests.RequestException as exc:
-        details = ""
-
-        failed_response = getattr(
-            exc,
-            "response",
-            None,
-        )
-
-        if failed_response is not None:
-            details = f" Response: {failed_response.text[:500]}"
-
-        raise RuntimeError(f"OpenWeather request failed: {exc}.{details}") from exc
+        # Never include str(exc) or the response body: for an HTTP error the
+        # message contains the request URL, and the URL carries the API key
+        # (appid=...). It would travel back through MCP into the agent's logs.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        reason = f"HTTP {status}" if status else type(exc).__name__
+        raise RuntimeError(f"OpenWeather request failed ({reason}).") from None
 
 
 @mcp.tool()

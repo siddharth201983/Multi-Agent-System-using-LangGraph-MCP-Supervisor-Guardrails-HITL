@@ -29,6 +29,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tripmate.auth import AuthError, CognitoVerifier, Principal, bearer_token, dev_principal
 from tripmate.logs import setup_logging
@@ -70,6 +71,52 @@ def content_security_policy(settings: Settings) -> str:
 
 def _error(status: int, message: str, **extra: Any) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": message, **extra})
+
+
+class BodySizeLimitMiddleware:
+    """Caps the request body by counting the bytes actually received.
+
+    A Content-Length check alone is not enough: a chunked request has no
+    Content-Length and could stream an unlimited body. So the body is read
+    here first, at most ``max_bytes`` of it (64 KB, cheap to hold), and the
+    app gets it replayed. Over the limit, the app is never called.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.max_bytes):
+            await _error(413, "Request body is too large.")(scope, receive, send)
+            return
+
+        body = bytearray()
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body += message.get("body", b"")
+            more_body = message.get("more_body", False)
+            if len(body) > self.max_bytes:
+                await _error(413, "Request body is too large.")(scope, receive, send)
+                return
+
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
 
 
 def get_runtime(request: Request) -> Runtime:
@@ -121,9 +168,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
-        length = request.headers.get("content-length")
-        if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
-            return _error(413, "Request body is too large.")
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = csp
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -217,6 +261,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "clientId": settings.cognito_client_id,
             "apiBase": "",
         }
+
+    # Outermost, so the cap applies before anything reads the body.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
 
     # Last, so /v1, /health and /config.json win over the static files.
     app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")
