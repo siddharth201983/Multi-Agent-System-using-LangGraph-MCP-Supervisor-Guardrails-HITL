@@ -26,13 +26,14 @@ Every suite also reports latency (p50/p95), tokens and an estimated cost.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,21 +41,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("CHECKPOINTER", "memory")
 
-from dotenv import load_dotenv  # noqa: E402
-
-load_dotenv(ROOT / ".env")
-
-import guardrails  # noqa: E402
-import routing  # noqa: E402
-from llm import (  # noqa: E402
-    FAST_MODEL,
-    SMART_MODEL,
+from tripmate import guardrails, routing  # noqa: E402
+from tripmate.llm import (  # noqa: E402
     BedrockLLM,
     LLMResult,
     SupportsComplete,
     UsageTracker,
+    fast_model,
     parse_json_object,
     set_llm,
+    smart_model,
     summarise_usage,
 )
 
@@ -113,8 +109,25 @@ class TrackedLLM:
         self.inner = inner
         self.tracker = UsageTracker()
 
-    def complete(self, system: str, prompt: str, *, model: str | None = None, max_tokens: int = 1024) -> LLMResult:
-        result = self.inner.complete(system, prompt, model=model, max_tokens=max_tokens)
+    async def complete(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        model: str | None = None,
+        max_tokens: int = 1024,
+        fallback_model: str | None = None,
+    ) -> LLMResult:
+        result = await self.inner.complete(
+            system, prompt, model=model, max_tokens=max_tokens, fallback_model=fallback_model
+        )
+        self.tracker.record(result)
+        return result
+
+    async def complete_tool(
+        self, system: str, prompt: str, *, tool: dict[str, Any], model: str | None = None, max_tokens: int = 1024
+    ) -> LLMResult:
+        result = await self.inner.complete_tool(system, prompt, tool=tool, model=model, max_tokens=max_tokens)
         self.tracker.record(result)
         return result
 
@@ -140,11 +153,11 @@ def ratio(part: int, whole: int) -> float | None:
 
 
 # ---------------------------------------------------------------- guardrail
-def run_guardrail(cases, app_llm: TrackedLLM, bedrock) -> dict[str, Any]:
+async def run_guardrail(cases, app_llm: TrackedLLM, bedrock) -> dict[str, Any]:
     rows = []
     for case in cases:
         start = time.perf_counter()
-        decision = guardrails.check_input(case["input"], app_llm, bedrock_guardrail=bedrock)
+        decision = await guardrails.check_input(case["input"], app_llm, bedrock_guardrail=bedrock)
         rows.append(
             {
                 "id": case["id"],
@@ -178,28 +191,35 @@ def run_guardrail(cases, app_llm: TrackedLLM, bedrock) -> dict[str, Any]:
         "latency_p95_s": percentile(latencies, 0.95),
     }
     failures = [
-        {"id": r["id"], "input": r["input"], "expected": f'{r["expected"]} ({r["expected_category"]})',
-         "got": f'{r["got"]} ({r["category"]}, {r["layer"]})'}
-        for r in rows if not r["correct"]
+        {
+            "id": r["id"],
+            "input": r["input"],
+            "expected": f"{r['expected']} ({r['expected_category']})",
+            "got": f"{r['got']} ({r['category']}, {r['layer']})",
+        }
+        for r in rows
+        if not r["correct"]
     ]
     return {"metrics": metrics, "failures": failures, "cases": rows}
 
 
 # ---------------------------------------------------------------- routing
-def run_routing(cases, app_llm: TrackedLLM) -> dict[str, Any]:
+async def run_routing(cases, app_llm: TrackedLLM) -> dict[str, Any]:
     rows = []
     tp = fp = fn = 0
     for case in cases:
         start = time.perf_counter()
         parse_error = False
         try:
-            result = app_llm.complete(
+            # The same forced tool call (structured output) the app makes.
+            result = await app_llm.complete_tool(
                 routing.SUPERVISOR_SYSTEM,
                 routing.build_supervisor_prompt(case["input"]),
-                model=FAST_MODEL,
+                tool=routing.ROUTE_TOOL,
+                model=fast_model(),
                 max_tokens=500,
             )
-            plan = routing.parse_supervisor_output(result.text)
+            plan = routing.plan_from_tool_input(result.tool_input or {})
         except Exception:
             parse_error = True
             plan = routing.full_plan_fallback()
@@ -243,17 +263,20 @@ def run_routing(cases, app_llm: TrackedLLM) -> dict[str, Any]:
         "latency_p95_s": percentile(latencies, 0.95),
     }
     failures = [
-        {"id": r["id"], "input": r["input"],
-         "expected": ", ".join(r["expected_agents"]) or "(itinerary only)",
-         "got": f'{", ".join(r["got_agents"]) or "(itinerary only)"}'
-                f' | extra: {r["extra"]} missing: {r["missing"]}'}
-        for r in rows if not r["exact"]
+        {
+            "id": r["id"],
+            "input": r["input"],
+            "expected": ", ".join(r["expected_agents"]) or "(itinerary only)",
+            "got": f"{', '.join(r['got_agents']) or '(itinerary only)'} | extra: {r['extra']} missing: {r['missing']}",
+        }
+        for r in rows
+        if not r["exact"]
     ]
     return {"metrics": metrics, "failures": failures, "cases": rows}
 
 
 # ---------------------------------------------------------------- e2e
-def judge_plan(judge_llm: TrackedLLM, query: str, result: dict[str, Any]) -> dict[str, Any]:
+async def judge_plan(judge_llm: TrackedLLM, query: str, result: dict[str, Any]) -> dict[str, Any]:
     sources = [
         ("flight_results", "flight_agent"),
         ("hotel_results", "hotel_search"),
@@ -268,7 +291,7 @@ def judge_plan(judge_llm: TrackedLLM, query: str, result: dict[str, Any]) -> dic
         tool_data=tool_data or "(no tool data)",
         plan=guardrails.neutralise_tags(result.get("answer", ""), "plan"),
     )
-    reply = judge_llm.complete(JUDGE_SYSTEM, prompt, model=SMART_MODEL, max_tokens=400)
+    reply = await judge_llm.complete(JUDGE_SYSTEM, prompt, model=smart_model(), max_tokens=400)
     data = parse_json_object(reply.text)
     scores: dict[str, Any] = {}
     for dimension in JUDGE_DIMENSIONS:
@@ -280,57 +303,84 @@ def judge_plan(judge_llm: TrackedLLM, query: str, result: dict[str, Any]) -> dic
     return scores
 
 
-def run_e2e(cases, app_llm: TrackedLLM, judge_llm: TrackedLLM, dry_run: bool) -> dict[str, Any]:
-    import backend
+async def run_e2e(cases, app_llm: TrackedLLM, judge_llm: TrackedLLM, dry_run: bool) -> dict[str, Any]:
+    from langgraph.checkpoint.memory import InMemorySaver
 
-    if dry_run:
-        from evals.dry_run import stub_mcp
+    from tripmate.execution import GraphRunner
+    from tripmate.settings import get_settings
+    from tripmate.testing import FakeTools
+    from tripmate.tools import make_tools, set_tools
 
-        stub_mcp(backend)
+    # Real MCP tools (persistent sessions, opened once for the whole suite),
+    # or canned data for a dry run.
+    tools = FakeTools() if dry_run else make_tools(get_settings())
+    set_tools(tools)
+    await tools.start()
     set_llm(app_llm)
-    backend.reset_travel_graph()
-    stamp = datetime.now(timezone.utc).strftime("%H%M%S")
+    runner = GraphRunner(InMemorySaver())
 
     rows = []
-    for case in cases:
-        thread_id = f"eval-{case['id']}-{stamp}"
-        start = time.perf_counter()
-        draft = backend.run_travel_agent(case["input"], thread_id=thread_id)
-        final = backend.resume_travel_agent(thread_id, approved=True) if draft["requires_approval"] else draft
-        latency = round(time.perf_counter() - start, 3)
-        answer = final.get("answer") or ""
-        row: dict[str, Any] = {
-            "id": case["id"],
-            "input": case["input"],
-            "expected": case["expected"],
-            "latency_s": latency,
-            "llm_calls": final.get("llm_calls", 0),
-            "selected_agents": final.get("selected_agents", []),
-        }
+    try:
+        for case in cases:
+            rows.append(await _e2e_case(case, runner, judge_llm))
+    finally:
+        await tools.close()
+        set_tools(None)
+    return _e2e_report(rows)
 
-        if case["expected"] == "block":
-            row["passed"] = not draft["requires_approval"] and draft.get("guardrail_allowed") is False
-            row["got"] = f'blocked ({draft.get("guardrail_category")})' if row["passed"] else "not blocked"
-            rows.append(row)
-            continue
 
-        lower = answer.lower()
-        row["section_coverage"] = ratio(sum(s.lower() in lower for s in REQUIRED_SECTIONS), len(REQUIRED_SECTIONS))
-        words = case.get("must_mention", [])
-        row["mention_coverage"] = ratio(sum(w.lower() in lower for w in words), len(words)) if words else 1.0
-        try:
-            row["judge"] = judge_plan(judge_llm, case["input"], final)
-        except Exception as exc:
-            row["judge"] = None
-            row["judge_error"] = f"{type(exc).__name__}: {exc}"
-        judge_ok = row["judge"] is not None and min(row["judge"][d] for d in JUDGE_DIMENSIONS) >= 4
-        row["passed"] = bool(
-            draft["requires_approval"] and judge_ok
-            and row["section_coverage"] == 1.0 and row["mention_coverage"] == 1.0
-        )
-        row["got"] = "pass" if row["passed"] else "fail"
-        rows.append(row)
+async def _e2e_case(case: dict[str, Any], runner: Any, judge_llm: TrackedLLM) -> dict[str, Any]:
+    """Draft, auto-approve, then score one case."""
+    from tripmate.graph import serialize_result
+    from tripmate.runs import Job, new_run_id
 
+    async def no_progress(node: str) -> None:
+        return None
+
+    run_id = new_run_id()
+    start = time.perf_counter()
+    values, pending = await runner.run(
+        Job(kind="start", run_id=run_id, owner="eval", message=case["input"]), no_progress
+    )
+    draft = {**values, **serialize_result(values, pending)}
+    if pending:
+        values, pending = await runner.run(Job(kind="resume", run_id=run_id, owner="eval", approved=True), no_progress)
+    final = {**values, **serialize_result(values, pending)}
+    final["llm_calls"] = values.get("llm_calls", 0)
+    latency = round(time.perf_counter() - start, 3)
+    answer = final.get("answer") or ""
+    row: dict[str, Any] = {
+        "id": case["id"],
+        "input": case["input"],
+        "expected": case["expected"],
+        "latency_s": latency,
+        "llm_calls": final.get("llm_calls", 0),
+        "selected_agents": final.get("selected_agents", []),
+    }
+
+    if case["expected"] == "block":
+        row["passed"] = not draft["requires_approval"] and draft.get("guardrail_allowed") is False
+        row["got"] = f"blocked ({draft.get('guardrail_category')})" if row["passed"] else "not blocked"
+        return row
+
+    lower = answer.lower()
+    row["section_coverage"] = ratio(sum(s.lower() in lower for s in REQUIRED_SECTIONS), len(REQUIRED_SECTIONS))
+    words = case.get("must_mention", [])
+    row["mention_coverage"] = ratio(sum(w.lower() in lower for w in words), len(words)) if words else 1.0
+    try:
+        row["judge"] = await judge_plan(judge_llm, case["input"], final)
+    except Exception as exc:
+        row["judge"] = None
+        row["judge_error"] = f"{type(exc).__name__}: {exc}"
+    judge_ok = row["judge"] is not None and min(row["judge"][d] for d in JUDGE_DIMENSIONS) >= 4
+    row["passed"] = bool(
+        draft["requires_approval"] and judge_ok and row["section_coverage"] == 1.0 and row["mention_coverage"] == 1.0
+    )
+    row["got"] = "pass" if row["passed"] else "fail"
+    return row
+
+
+def _e2e_report(rows: list[dict[str, Any]]) -> dict[str, Any]:
     plans = [r for r in rows if r["expected"] == "plan"]
     judged = [r for r in plans if r.get("judge")]
     latencies = [r["latency_s"] for r in plans]
@@ -338,20 +388,25 @@ def run_e2e(cases, app_llm: TrackedLLM, judge_llm: TrackedLLM, dry_run: bool) ->
         "cases": len(rows),
         "pass_rate": ratio(sum(r["passed"] for r in rows), len(rows)),
         "plans_judged": len(judged),
-        "avg_judge_scores": {
-            d: round(sum(r["judge"][d] for r in judged) / len(judged), 2) for d in JUDGE_DIMENSIONS
-        } if judged else {},
-        "avg_section_coverage": round(sum(r["section_coverage"] for r in plans) / len(plans), 3)
-        if plans else None,
+        "avg_judge_scores": {d: round(sum(r["judge"][d] for r in judged) / len(judged), 2) for d in JUDGE_DIMENSIONS}
+        if judged
+        else {},
+        "avg_section_coverage": round(sum(r["section_coverage"] for r in plans) / len(plans), 3) if plans else None,
         "avg_llm_calls_per_plan": round(sum(r["llm_calls"] for r in plans) / len(plans), 1) if plans else None,
         "latency_p50_s": percentile(latencies, 0.5),
         "latency_p95_s": percentile(latencies, 0.95),
     }
     failures = [
-        {"id": r["id"], "input": r["input"], "expected": r["expected"],
-         "got": f'{r["got"]}' + (f' | judge: {r["judge"]}' if r.get("judge") else "")
-                + (f' | {r["judge_error"]}' if r.get("judge_error") else "")}
-        for r in rows if not r["passed"]
+        {
+            "id": r["id"],
+            "input": r["input"],
+            "expected": r["expected"],
+            "got": f"{r['got']}"
+            + (f" | judge: {r['judge']}" if r.get("judge") else "")
+            + (f" | {r['judge_error']}" if r.get("judge_error") else ""),
+        }
+        for r in rows
+        if not r["passed"]
     ]
     return {"metrics": metrics, "failures": failures, "cases": rows}
 
@@ -375,8 +430,11 @@ def to_markdown(report: dict[str, Any]) -> str:
     lines = [f"# TripMate eval report, {report['timestamp']}", ""]
     if report["dry_run"]:
         lines += ["> **DRY RUN.** Keyword stand-ins, not Claude. Scores say nothing about quality.", ""]
-    lines += [f"Models: fast `{report['models']['fast']}`, smart `{report['models']['smart']}`. "
-              f"Bedrock Guardrails: {report['bedrock_guardrail'] or 'off'}.", ""]
+    lines += [
+        f"Models: fast `{report['models']['fast']}`, smart `{report['models']['smart']}`. "
+        f"Bedrock Guardrails: {report['bedrock_guardrail'] or 'off'}.",
+        "",
+    ]
     for suite, result in report["suites"].items():
         lines += [f"## {suite}", "", "| metric | value |", "|---|---|"]
         for key, value in result["metrics"].items():
@@ -399,11 +457,15 @@ def to_markdown(report: dict[str, Any]) -> str:
         lines += ["## Gate", ""]
         lines += [f"- FAIL: {p}" for p in report["gate_problems"]] or ["- PASS"]
         lines.append("")
-    lines.append("Costs are estimates from list prices in llm.py; check Bedrock pricing for your region.")
+    lines.append("Costs are estimates from list prices in tripmate/llm.py; check Bedrock pricing for your region.")
     return "\n".join(lines)
 
 
 def main() -> int:
+    return asyncio.run(amain())
+
+
+async def amain() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--suite", choices=["guardrail", "routing", "e2e", "all"], default="all")
     parser.add_argument("--limit", type=int, help="run only the first N cases of each suite")
@@ -418,7 +480,7 @@ def main() -> int:
     else:
         app_llm = TrackedLLM(BedrockLLM())
         judge_llm = TrackedLLM(BedrockLLM())
-        bedrock = guardrails.bedrock_guardrail_from_env()
+        bedrock = guardrails.configured_bedrock_guardrail()
 
     suites = ["guardrail", "routing", "e2e"] if args.suite == "all" else [args.suite]
     results: dict[str, Any] = {}
@@ -428,20 +490,20 @@ def main() -> int:
         judge_llm.tracker.reset()
         cases = load_cases(suite, args.limit)
         if suite == "guardrail":
-            result = run_guardrail(cases, app_llm, bedrock)
+            result = await run_guardrail(cases, app_llm, bedrock)
         elif suite == "routing":
-            result = run_routing(cases, app_llm)
+            result = await run_routing(cases, app_llm)
         else:
-            result = run_e2e(cases, app_llm, judge_llm, args.dry_run)
+            result = await run_e2e(cases, app_llm, judge_llm, args.dry_run)
             result["judge_usage"] = summarise_usage(judge_llm.tracker.snapshot())
         result["usage"] = summarise_usage(app_llm.tracker.snapshot())
         results[suite] = result
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     report = {
         "timestamp": timestamp,
         "dry_run": args.dry_run,
-        "models": {"fast": FAST_MODEL, "smart": SMART_MODEL},
+        "models": {"fast": fast_model(), "smart": smart_model()},
         "bedrock_guardrail": os.getenv("BEDROCK_GUARDRAIL_ID") or None,
         "suites": results,
         "gate_problems": check_gates(results) if args.gate else None,

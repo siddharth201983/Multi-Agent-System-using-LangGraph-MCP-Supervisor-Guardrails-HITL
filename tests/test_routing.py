@@ -1,21 +1,27 @@
 import pytest
 
-from routing import (
+from tripmate.routing import (
     AGENT_ORDER,
+    PARALLEL_SPECIALISTS,
+    ROUTE_TOOL,
     SupervisorParseError,
     build_supervisor_prompt,
-    first_route,
     full_plan_fallback,
-    next_route,
     parse_supervisor_output,
+    plan_from_tool_input,
+    route_after_critic,
+    route_after_gather,
+    route_after_supervisor,
 )
 
 
-def test_parse_orders_agents_drops_unknown_and_adds_itinerary():
-    plan = parse_supervisor_output(
-        '{"selected_agents": ["weather_agent", "flight_agent", "bogus_agent"],'
-        ' "trip_constraints": {"destination": "Tokyo", "special_preferences": "vegetarian"},'
-        ' "reasoning": "weather and flights"}'
+def test_tool_input_is_ordered_cleaned_and_always_ends_with_the_itinerary():
+    plan = plan_from_tool_input(
+        {
+            "selected_agents": ["weather_agent", "flight_agent", "bogus_agent"],
+            "trip_constraints": {"destination": "Tokyo", "special_preferences": "vegetarian"},
+            "reasoning": "weather and flights",
+        }
     )
     assert plan.selected_agents == ["flight_agent", "weather_agent", "itinerary_agent"]
     assert plan.constraints["destination"] == "Tokyo"
@@ -24,7 +30,7 @@ def test_parse_orders_agents_drops_unknown_and_adds_itinerary():
     assert plan.reasoning == "weather and flights"
 
 
-def test_parse_tolerates_text_around_the_json():
+def test_text_json_goes_through_the_same_validation():
     plan = parse_supervisor_output('Here you go:\n{"selected_agents": ["hotel_agent"]}\nThanks')
     assert plan.selected_agents == ["hotel_agent", "itinerary_agent"]
 
@@ -33,9 +39,15 @@ def test_parse_tolerates_text_around_the_json():
     "text",
     ['{"selected_agents": "weather_agent"}', '{"selected_agents": [1, 2]}', "no json here"],
 )
-def test_parse_rejects_bad_shapes(text):
+def test_bad_shapes_are_rejected(text):
     with pytest.raises(SupervisorParseError):
         parse_supervisor_output(text)
+
+
+def test_route_tool_schema_only_allows_known_agents():
+    items = ROUTE_TOOL["input_schema"]["properties"]["selected_agents"]["items"]
+    assert items["enum"] == AGENT_ORDER
+    assert ROUTE_TOOL["input_schema"]["required"] == ["selected_agents", "trip_constraints", "reasoning"]
 
 
 def test_fallback_runs_every_agent():
@@ -43,22 +55,34 @@ def test_fallback_runs_every_agent():
 
 
 @pytest.mark.parametrize("flag", [None, False, "yes", 1])
-def test_first_route_blocks_unless_guardrail_flag_is_exactly_true(flag):
+def test_the_gate_stays_closed_unless_the_flag_is_exactly_true(flag):
     state = {"selected_agents": ["weather_agent"]}
     if flag is not None:
         state["guardrail_allowed"] = flag
-    assert first_route(state) == "guardrail_blocked"
+    assert route_after_supervisor(state) == ["guardrail_blocked"]
 
 
-def test_first_route_goes_to_first_selected_agent():
-    state = {"guardrail_allowed": True, "selected_agents": ["budget_agent", "hotel_agent"]}
-    assert first_route(state) == "hotel_agent"
+def test_selected_specialists_fan_out_together():
+    state = {"guardrail_allowed": True, "selected_agents": ["budget_agent", "weather_agent", "hotel_agent"]}
+    assert route_after_supervisor(state) == ["hotel_agent", "weather_agent"]
+    everything = {"guardrail_allowed": True, "selected_agents": AGENT_ORDER}
+    assert route_after_supervisor(everything) == list(PARALLEL_SPECIALISTS)
 
 
-def test_next_route_walks_selected_agents_in_order():
-    state = {"selected_agents": ["flight_agent", "budget_agent", "itinerary_agent"]}
-    assert next_route("flight_agent", state) == "budget_agent"
-    assert next_route("budget_agent", state) == "itinerary_agent"
+def test_no_specialists_goes_straight_to_the_join():
+    state = {"guardrail_allowed": True, "selected_agents": ["itinerary_agent"]}
+    assert route_after_supervisor(state) == ["gather"]
+
+
+def test_after_the_join_budget_runs_only_when_selected():
+    assert route_after_gather({"selected_agents": ["hotel_agent", "budget_agent"]}) == "budget_agent"
+    assert route_after_gather({"selected_agents": ["hotel_agent"]}) == "itinerary_agent"
+
+
+def test_critic_loops_back_only_with_issues():
+    assert route_after_critic({"critic_issues": ["over budget"]}) == "itinerary_agent"
+    assert route_after_critic({"critic_issues": []}) == "human_approval"
+    assert route_after_critic({}) == "human_approval"
 
 
 def test_supervisor_prompt_neutralises_user_tags():

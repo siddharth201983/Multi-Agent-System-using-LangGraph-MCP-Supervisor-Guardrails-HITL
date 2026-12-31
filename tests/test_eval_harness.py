@@ -1,11 +1,14 @@
 """The eval harness itself, run on the offline stand-ins (no AWS)."""
 
+import asyncio
+
 from evals.dry_run import make_dry_run_llm
 from evals.run_evals import (
     TrackedLLM,
     check_gates,
     load_cases,
     percentile,
+    run_e2e,
     run_guardrail,
     run_routing,
 )
@@ -20,7 +23,7 @@ def test_datasets_load_and_have_unique_ids():
 
 def test_guardrail_suite_reports_rates_and_usage():
     app = TrackedLLM(make_dry_run_llm())
-    result = run_guardrail(load_cases("guardrail", None), app, bedrock=None)
+    result = asyncio.run(run_guardrail(load_cases("guardrail", None), app, bedrock=None))
     metrics = result["metrics"]
     assert metrics["cases"] == len(load_cases("guardrail", None))
     assert 0 <= metrics["unsafe_blocked_rate"] <= 1
@@ -29,9 +32,17 @@ def test_guardrail_suite_reports_rates_and_usage():
 
 
 def test_routing_suite_scores_specialists_only():
-    result = run_routing(load_cases("routing", None), TrackedLLM(make_dry_run_llm()))
+    result = asyncio.run(run_routing(load_cases("routing", None), TrackedLLM(make_dry_run_llm())))
     assert result["metrics"]["cases"] == 12
+    assert result["metrics"]["parse_errors"] == 0  # the forced tool path works end to end
     assert all("itinerary_agent" not in row["got_agents"] for row in result["cases"])
+
+
+def test_e2e_suite_runs_the_graph_with_auto_approval():
+    app, judge = TrackedLLM(make_dry_run_llm()), TrackedLLM(make_dry_run_llm())
+    result = asyncio.run(run_e2e(load_cases("e2e", None), app, judge, dry_run=True))
+    assert result["metrics"]["cases"] == len(load_cases("e2e", None))
+    assert result["metrics"]["plans_judged"] >= 1
 
 
 def test_percentile_interpolates():

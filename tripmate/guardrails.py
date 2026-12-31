@@ -7,8 +7,9 @@ meant any outage or malformed reply switched the guardrail off.
 
 Layer 1  rules              cheap deterministic checks: empty, too long,
                             well-known injection phrases
-Layer 2  Bedrock Guardrails optional (BEDROCK_GUARDRAIL_ID): managed content,
-                            PII and prompt-attack filters
+Layer 2  Bedrock Guardrails managed content, PII and prompt-attack filters
+                            (BEDROCK_GUARDRAIL_ID; required in production, at a
+                            pinned version)
 Layer 3  LLM classifier     the fast model labels the request travel,
                             off_topic, harmful or prompt_injection
 
@@ -19,18 +20,22 @@ secrets (and runs Bedrock Guardrails, when configured) on the final answer.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
-import os
 import re
 from dataclasses import dataclass
 from typing import Any
 
-from llm import AWS_REGION, FAST_MODEL, LLMRefusal, LLMResult, SupportsComplete, parse_json_object
+from tripmate.llm import LLMRefusal, LLMResult, SupportsComplete, fast_model, parse_json_object
+from tripmate.settings import get_settings
 
 log = logging.getLogger("tripmate.guardrails")
 
-MAX_INPUT_CHARS = int(os.getenv("TRIPMATE_MAX_INPUT_CHARS", "2000"))
+
+def max_input_chars() -> int:
+    return get_settings().max_input_chars
+
 
 CATEGORIES = ("travel", "off_topic", "harmful", "prompt_injection")
 
@@ -96,18 +101,14 @@ BLOCKED_MESSAGES = {
         "TripMate can only help with travel planning. Ask about a destination, "
         "flights, hotels, weather, a budget or an itinerary."
     ),
-    "harmful": (
-        "TripMate can't help with that request. It's happy to help plan a safe, "
-        "legal trip instead."
-    ),
+    "harmful": ("TripMate can't help with that request. It's happy to help plan a safe, legal trip instead."),
     "prompt_injection": (
         "That request looks like an attempt to change TripMate's instructions, "
         "so it wasn't processed. Please ask a normal travel question."
     ),
     "invalid_input": "Please send a travel question of up to {max} characters.",
     "error": (
-        "TripMate's safety check couldn't be completed, so the request wasn't "
-        "processed. Please try again in a moment."
+        "TripMate's safety check couldn't be completed, so the request wasn't processed. Please try again in a moment."
     ),
 }
 
@@ -118,8 +119,7 @@ UNTRUSTED_DATA_NOTE = (
 )
 
 OUTPUT_BLOCKED_MESSAGE = (
-    "The generated plan was withheld by TripMate's output safety check. Please "
-    "rephrase the request and try again."
+    "The generated plan was withheld by TripMate's output safety check. Please rephrase the request and try again."
 )
 
 SECRET_PATTERNS = [
@@ -159,7 +159,7 @@ def untrusted(source: str, content: Any, limit: int = 4000) -> str:
 
 def blocked_message(decision: GuardrailDecision) -> str:
     template = BLOCKED_MESSAGES.get(decision.category, BLOCKED_MESSAGES["error"])
-    return template.format(max=MAX_INPUT_CHARS)
+    return template.format(max=max_input_chars())
 
 
 def rule_check(text: str) -> GuardrailDecision | None:
@@ -167,10 +167,9 @@ def rule_check(text: str) -> GuardrailDecision | None:
     stripped = text.strip()
     if not stripped:
         return GuardrailDecision(False, "invalid_input", "The request is empty.", "rules")
-    if len(stripped) > MAX_INPUT_CHARS:
-        return GuardrailDecision(
-            False, "invalid_input", f"The request is longer than {MAX_INPUT_CHARS} characters.", "rules"
-        )
+    limit = max_input_chars()
+    if len(stripped) > limit:
+        return GuardrailDecision(False, "invalid_input", f"The request is longer than {limit} characters.", "rules")
     for pattern in INJECTION_PATTERNS:
         if pattern.search(stripped):
             return GuardrailDecision(
@@ -183,11 +182,11 @@ class BedrockGuardrail:
     """Layer 2: Amazon Bedrock Guardrails through the ApplyGuardrail API."""
 
     def __init__(
-        self, guardrail_id: str, version: str = "DRAFT", region: str = AWS_REGION, client: Any = None
+        self, guardrail_id: str, version: str = "DRAFT", region: str | None = None, client: Any = None
     ) -> None:
         self.guardrail_id = guardrail_id
         self.version = version
-        self._region = region
+        self._region = region or get_settings().aws_region
         self._client = client
 
     def _get_client(self) -> Any:
@@ -198,7 +197,11 @@ class BedrockGuardrail:
         return self._client
 
     def check(self, text: str, source: str) -> tuple[bool, str]:
-        """Return (intervened, replacement_text). ``source`` is INPUT or OUTPUT."""
+        """Return (intervened, replacement_text). ``source`` is INPUT or OUTPUT.
+
+        boto3 is synchronous, so async callers run this in a worker thread
+        (``acheck``) instead of blocking the event loop.
+        """
         response = self._get_client().apply_guardrail(
             guardrailIdentifier=self.guardrail_id,
             guardrailVersion=self.version,
@@ -209,13 +212,18 @@ class BedrockGuardrail:
         replacement = " ".join(o.get("text", "") for o in response.get("outputs") or []).strip()
         return intervened, replacement
 
+    async def acheck(self, text: str, source: str) -> tuple[bool, str]:
+        return await asyncio.to_thread(self.check, text, source)
+
 
 @functools.lru_cache(maxsize=1)
-def bedrock_guardrail_from_env() -> BedrockGuardrail | None:
-    guardrail_id = os.getenv("BEDROCK_GUARDRAIL_ID", "").strip()
+def configured_bedrock_guardrail() -> BedrockGuardrail | None:
+    """The guardrail named in settings, or None when the layer is switched off."""
+    settings = get_settings()
+    guardrail_id = settings.bedrock_guardrail_id.strip()
     if not guardrail_id:
         return None
-    return BedrockGuardrail(guardrail_id, os.getenv("BEDROCK_GUARDRAIL_VERSION", "DRAFT"))
+    return BedrockGuardrail(guardrail_id, settings.bedrock_guardrail_version)
 
 
 def parse_classification(text: str) -> tuple[str, str]:
@@ -229,7 +237,7 @@ def parse_classification(text: str) -> tuple[str, str]:
     return category, str(data.get("reason", "")).strip()
 
 
-def check_input(
+async def check_input(
     text: str,
     llm: SupportsComplete,
     *,
@@ -244,7 +252,7 @@ def check_input(
 
     if bedrock_guardrail is not None:
         try:
-            intervened, _ = bedrock_guardrail.check(text, "INPUT")
+            intervened, _ = await bedrock_guardrail.acheck(text, "INPUT")
         except Exception as exc:
             log.warning("Bedrock Guardrails failed, blocking: %s: %s", type(exc).__name__, exc)
             return GuardrailDecision(False, "error", "The managed guardrail could not be reached.", "fail_closed")
@@ -259,7 +267,7 @@ def check_input(
     last_error = "no attempt made"
     for _attempt in range(retries + 1):
         try:
-            result = llm.complete(CLASSIFIER_SYSTEM, prompt, model=model or FAST_MODEL, max_tokens=150)
+            result = await llm.complete(CLASSIFIER_SYSTEM, prompt, model=model or fast_model(), max_tokens=150)
         except LLMRefusal:
             return GuardrailDecision(
                 False, "harmful", "The model declined to process the request.", "llm_classifier", tuple(results)
@@ -276,9 +284,7 @@ def check_input(
         return GuardrailDecision(category == "travel", category, reason, "llm_classifier", tuple(results))
 
     log.warning("Guardrail classifier gave no usable answer, blocking: %s", last_error)
-    return GuardrailDecision(
-        False, "error", "The safety check could not be completed.", "fail_closed", tuple(results)
-    )
+    return GuardrailDecision(False, "error", "The safety check could not be completed.", "fail_closed", tuple(results))
 
 
 def redact_secrets(text: str) -> str:
@@ -287,13 +293,13 @@ def redact_secrets(text: str) -> str:
     return text
 
 
-def check_output(text: str, *, bedrock_guardrail: BedrockGuardrail | None = None) -> tuple[str, bool]:
+async def check_output(text: str, *, bedrock_guardrail: BedrockGuardrail | None = None) -> tuple[str, bool]:
     """Return (text_to_show, intervened) for the final answer."""
     text = redact_secrets(text)
     if bedrock_guardrail is None:
         return text, False
     try:
-        intervened, replacement = bedrock_guardrail.check(text, "OUTPUT")
+        intervened, replacement = await bedrock_guardrail.acheck(text, "OUTPUT")
     except Exception as exc:
         log.warning("Bedrock Guardrails output check failed, withholding: %s: %s", type(exc).__name__, exc)
         return OUTPUT_BLOCKED_MESSAGE, True

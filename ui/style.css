@@ -615,3 +615,115 @@ footer {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- Added for the production UI: sign-in bar, live progress, notices ---- */
+.user-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  color: #cbd5e1;
+  font-size: 0.9rem;
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  color: #93c5fd;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+}
+
+.progress-list {
+  margin-top: 16px;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.progress-item {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  font-size: 0.95rem;
+}
+
+.progress-item.done::before {
+  content: "✓ ";
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.progress-item.pending {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.notices {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.notice {
+  padding: 10px 14px;
+  border-left: 4px solid #f59e0b;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
+  font-size: 0.95rem;
+}
+
+.draft-sources {
+  margin-top: 24px;
+  color: #1f2937;
+}
+
+.draft-sources h3 {
+  font-size: 1rem;
+  margin-bottom: 8px;
+}
+
+.draft-sources ol {
+  padding-left: 20px;
+}
+
+/* Print / Save as PDF: only the plan itself. */
+@media print {
+  body {
+    background: #ffffff;
+    color: #000000;
+  }
+
+  .page-bg,
+  .user-bar,
+  .hero-section,
+  .planner-card,
+  .workflow-section,
+  .approval-section,
+  .error-box,
+  .result-actions,
+  .notices,
+  footer {
+    display: none !important;
+  }
+
+  .result-section {
+    box-shadow: none;
+    border: none;
+    background: #ffffff;
+  }
+
+  .pdf-content {
+    padding: 0;
+  }
+
+  .result-box a::after {
+    content: " (" attr(href) ")";
+    font-size: 0.85em;
+  }
+}

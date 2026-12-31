@@ -1,0 +1,3 @@
+-r requirements.txt
+# AgentCore image only: OpenTelemetry auto-instrumentation (traces to CloudWatch)
+aws-opentelemetry-distro==0.24.0

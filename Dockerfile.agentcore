@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1.7
+# TripMate on Amazon Bedrock AgentCore Runtime (Plan B).
+#
+# AgentCore's contract: listen on 0.0.0.0:8080, serve POST /invocations and
+# GET /ping, and match the runtime's CPU architecture (ARM64 by default):
+#   docker buildx build --platform linux/arm64 -f Dockerfile.agentcore -t tripmate-agentcore .
+#
+# No MCP servers in this image: tools are reached through AgentCore Gateway,
+# which holds the API keys (AgentCore Identity). No UI either: S3 + CloudFront.
+FROM python:3.12-slim
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    OTEL_SERVICE_NAME=tripmate
+
+COPY requirements.txt requirements-agentcore.txt ./
+RUN --mount=type=secret,id=extra_ca,required=false \
+    if [ -s /run/secrets/extra_ca ]; then export PIP_CERT=/run/secrets/extra_ca; fi; \
+    pip install --no-cache-dir -r requirements-agentcore.txt
+
+RUN useradd --create-home --uid 10001 tripmate
+COPY --chown=tripmate tripmate ./tripmate
+USER tripmate
+
+EXPOSE 8080
+
+# opentelemetry-instrument (AWS Distro for OpenTelemetry) sends traces to
+# CloudWatch; AgentCore sets the exporter settings for agents it hosts.
+CMD ["opentelemetry-instrument", "uvicorn", "--factory", "tripmate.agentcore_app:create_app", "--host", "0.0.0.0", "--port", "8080"]

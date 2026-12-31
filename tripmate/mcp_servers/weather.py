@@ -6,25 +6,19 @@ import requests
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
-
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR.parent.parent / ".env")  # the repo root, for standalone runs
 
 mcp = FastMCP("Weather MCP Server")
 
-OPENWEATHER_API_KEY = os.getenv(
-    "OPENWEATHER_API_KEY"
-)
+OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 
 REQUEST_TIMEOUT_SECONDS = 20
 
 
 def _get_api_key() -> str:
     if not OPENWEATHER_API_KEY:
-        raise RuntimeError(
-            "OPENWEATHER_API_KEY is missing "
-            "from the project .env file."
-        )
+        raise RuntimeError("OPENWEATHER_API_KEY is missing from the project .env file.")
 
     return OPENWEATHER_API_KEY
 
@@ -54,15 +48,9 @@ def _request_json(
         )
 
         if failed_response is not None:
-            details = (
-                f" Response: "
-                f"{failed_response.text[:500]}"
-            )
+            details = f" Response: {failed_response.text[:500]}"
 
-        raise RuntimeError(
-            f"OpenWeather request failed: "
-            f"{exc}.{details}"
-        ) from exc
+        raise RuntimeError(f"OpenWeather request failed: {exc}.{details}") from exc
 
 
 @mcp.tool()
@@ -74,9 +62,7 @@ def get_current_weather(
     city = city.strip()
 
     if not city:
-        raise ValueError(
-            "city cannot be empty"
-        )
+        raise ValueError("city cannot be empty")
 
     data = _request_json(
         "https://api.openweathermap.org/data/2.5/weather",
@@ -109,9 +95,7 @@ def get_forecast(
     city = city.strip()
 
     if not city:
-        raise ValueError(
-            "city cannot be empty"
-        )
+        raise ValueError("city cannot be empty")
 
     data = _request_json(
         "https://api.openweathermap.org/data/2.5/forecast",

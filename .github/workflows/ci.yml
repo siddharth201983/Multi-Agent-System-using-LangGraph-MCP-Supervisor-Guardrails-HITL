@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: citestonly
+          POSTGRES_DB: tripmate
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TRIPMATE_TEST_PG: postgresql://postgres:citestonly@localhost:5432/tripmate?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install
+        run: pip install -r requirements-dev.txt
+      - name: Lint (ruff)
+        run: ruff check . && ruff format --check tripmate tests evals
+      - name: Types (mypy)
+        run: mypy
+      - name: Known-vulnerable dependencies (pip-audit)
+        run: pip-audit -r requirements.txt -r requirements-agentcore.txt
+      - name: Tests (offline, plus a real Postgres for the Plan A stores)
+        run: pytest -q
+      - name: Eval harness (dry run, no AWS)
+        env:
+          TRIPMATE_ENV_FILE: ""
+          TOOLS_BACKEND: fake
+          LOG_FORMAT: text
+        run: python evals/run_evals.py --suite all --dry-run
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        root: [deploy/agentcore, deploy/ecs]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+      - name: Format
+        run: terraform fmt -check -recursive deploy
+      - name: Validate (no backend, no credentials, nothing is created)
+        working-directory: ${{ matrix.root }}
+        run: terraform init -backend=false -input=false && terraform validate

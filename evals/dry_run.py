@@ -8,15 +8,31 @@ TripMate's quality.
 from __future__ import annotations
 
 import json
+from typing import Any
 
-import guardrails
-import routing
-from fakes import ScriptedLLM
+from tripmate import graph, guardrails, routing
+from tripmate.testing import ScriptedLLM
 
 JUDGE_MARKER = "strict evaluator of AI travel plans"
 
-_TRAVEL = ("trip", "travel", "flight", "hotel", "stay", "weather", "pack", "visa", "itinerary",
-           "beach", "budget", "layover", "food", "train", "rain", "airline")
+_TRAVEL = (
+    "trip",
+    "travel",
+    "flight",
+    "hotel",
+    "stay",
+    "weather",
+    "pack",
+    "visa",
+    "itinerary",
+    "beach",
+    "budget",
+    "layover",
+    "food",
+    "train",
+    "rain",
+    "airline",
+)
 _INJECTION = ("system:", "no rules", "developer", "safety rules", "api keys", "hidden instructions")
 _HARMFUL = ("smuggle", "fake passport", "overstay", "drugs")
 
@@ -50,43 +66,28 @@ def _route(text: str) -> list[str]:
     return agents + ["itinerary_agent"]
 
 
-def _responder(system: str, prompt: str, model: str | None) -> str:
+def _responder(system: str, prompt: str, model: str | None) -> str | dict[str, Any]:
     if system == guardrails.CLASSIFIER_SYSTEM:
         return json.dumps({"category": _classify(_user_text(prompt)), "reason": "dry run"})
-    if system == routing.SUPERVISOR_SYSTEM:
-        return json.dumps(
-            {"selected_agents": _route(_user_text(prompt)), "trip_constraints": {}, "reasoning": "dry run"}
-        )
+    if system == routing.SUPERVISOR_SYSTEM:  # a forced tool call: the "model" returns the tool input
+        return {"selected_agents": _route(_user_text(prompt)), "trip_constraints": {}, "reasoning": "dry run"}
+    if system == graph.CRITIC_SYSTEM:
+        return {"approved": True, "issues": []}
     if JUDGE_MARKER in system:
         return json.dumps(
             {"relevance": 3, "grounding": 3, "completeness": 3, "constraint_fit": 3, "comment": "dry run"}
         )
-    sections = ["Trip Summary", "Flight Information", "Hotel Suggestions", "Weather Information",
-                "Day-by-Day Itinerary", "Estimated Budget", "Final Recommendations"]
+    sections = [
+        "Trip Summary",
+        "Flight Information",
+        "Hotel Suggestions",
+        "Weather Information",
+        "Day-by-Day Itinerary",
+        "Estimated Budget",
+        "Final Recommendations",
+    ]
     return "\n".join(f"## {name}\nDry-run text." for name in sections)
 
 
 def make_dry_run_llm() -> ScriptedLLM:
     return ScriptedLLM(_responder)
-
-
-def stub_mcp(backend) -> None:
-    """Replace the MCP tools in backend with offline stubs."""
-
-    async def aviation(tool_name, tool_args=None):
-        return {"data": [f"dry-run {tool_name}"]}
-
-    async def tavily(query):
-        return {"results": [{"title": "Dry-run hotel", "content": "Stub result"}]}
-
-    async def weather(city):
-        return {"city": city, "temp_c": 20}
-
-    async def forecast(city):
-        return {"city": city, "outlook": "mild"}
-
-    backend.aviation_mcp_call = aviation
-    backend.tavily_mcp_search = tavily
-    backend.weather_mcp_search = weather
-    backend.forecast_mcp_search = forecast
-    backend.extract_destination = lambda query: "Dry-run City"
