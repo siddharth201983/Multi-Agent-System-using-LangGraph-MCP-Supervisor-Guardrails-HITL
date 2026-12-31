@@ -38,13 +38,19 @@ Read only the three keys from `.env` (sourcing the whole file would set
 
 ```bash
 cd deploy/ecs
-export TF_VAR_tavily_api_key="$(grep '^TAVILY_API_KEY=' ../../.env | cut -d= -f2-)"
-export TF_VAR_aviationstack_api_key="$(grep '^AVIATION_STACK_API_KEY=' ../../.env | cut -d= -f2-)"
-export TF_VAR_openweather_api_key="$(grep '^OPENWEATHER_API_KEY=' ../../.env | cut -d= -f2-)"
-test -n "$TF_VAR_tavily_api_key" && echo "tavily key set"
-test -n "$TF_VAR_aviationstack_api_key" && echo "aviationstack key set"
-test -n "$TF_VAR_openweather_api_key" && echo "openweather key set"
+envkey() { grep -E "^(export +)?($1)=" ../../.env | tail -1 | cut -d= -f2- | tr -d "\"'\r "; }
+export TF_VAR_tavily_api_key="$(envkey TAVILY_API_KEY)"
+export TF_VAR_aviationstack_api_key="$(envkey 'AVIATIONSTACK_API_KEY|AVIATION_STACK_API_KEY')"
+export TF_VAR_openweather_api_key="$(envkey OPENWEATHER_API_KEY)"
+[ -n "$TF_VAR_tavily_api_key" ] && echo "tavily: set" || echo "tavily: MISSING"
+[ -n "$TF_VAR_aviationstack_api_key" ] && echo "aviationstack: set" || echo "aviationstack: MISSING"
+[ -n "$TF_VAR_openweather_api_key" ] && echo "openweather: set" || echo "openweather: MISSING"
 ```
+
+All three must say `set`. `envkey` takes either spelling of the AviationStack
+name (the original tutorial's `.env` used `AVIATIONSTACK_API_KEY`) and strips
+quotes and carriage returns. Don't go on with a `MISSING` key: Terraform would
+store an empty key and that tool would fail at run time.
 
 ## 3. Create the image repository, then build and push the app
 
