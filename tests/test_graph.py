@@ -363,3 +363,21 @@ def test_a_hung_specialist_times_out_retries_then_degrades(monkeypatch):
     assert HangingTools.attempts == 2  # the timeout was retried once
     assert pending is not None
     assert "hotel_agent (NodeTimeoutError)" in values["tool_errors"]
+
+
+@pytest.mark.skipif(not PG, reason="set TRIPMATE_TEST_PG to a throwaway Postgres to run")
+def test_several_workers_can_set_up_the_checkpointer_at_once(monkeypatch):
+    from tripmate.checkpoint import open_checkpointer
+    from tripmate.settings import get_settings
+
+    monkeypatch.setenv("CHECKPOINTER", "postgres")
+    monkeypatch.setenv("DATABASE_URL", PG)
+
+    async def one():
+        async with open_checkpointer(get_settings()):
+            pass
+
+    async def scenario():
+        await asyncio.gather(*(one() for _ in range(3)))
+
+    asyncio.run(scenario())

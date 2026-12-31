@@ -22,6 +22,8 @@ from tripmate.settings import Settings
 
 log = logging.getLogger("tripmate.checkpoint")
 
+SETUP_LOCK_ID = 4_220_012
+
 
 def actor_id_for(owner: str) -> str:
     """AgentCore Memory actor IDs allow letters, digits, '-', '_' and '/'.
@@ -63,7 +65,15 @@ async def open_checkpointer(settings: Settings) -> AsyncIterator[Any]:
         await pool.open(wait=True, timeout=30)
         try:
             saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
-            await saver.setup()
+            # Several workers may start at once; run the migrations one at a
+            # time. The lock is held on its own connection while setup() uses
+            # another one from the pool.
+            async with pool.connection() as lock_conn:
+                await lock_conn.execute("SELECT pg_advisory_lock(%s)", (SETUP_LOCK_ID,))
+                try:
+                    await saver.setup()
+                finally:
+                    await lock_conn.execute("SELECT pg_advisory_unlock(%s)", (SETUP_LOCK_ID,))
             yield saver
         finally:
             await pool.close()

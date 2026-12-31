@@ -380,6 +380,8 @@ class DynamoRunStore:
         return None
 
 
+SCHEMA_LOCK_ID = 4_220_011  # any constant shared by every TripMate process
+
 POSTGRES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS tripmate_runs (
     run_id     text PRIMARY KEY,
@@ -427,7 +429,13 @@ class PostgresRunStore:
             )
             await self._pool.open(wait=True, timeout=30)
         async with self._pool.connection() as conn:
-            await conn.execute(POSTGRES_SCHEMA)
+            # API and worker tasks start together; concurrent CREATE TABLE IF
+            # NOT EXISTS can still collide in Postgres, so take turns.
+            await conn.execute("SELECT pg_advisory_lock(%s)", (SCHEMA_LOCK_ID,))
+            try:
+                await conn.execute(POSTGRES_SCHEMA)
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(%s)", (SCHEMA_LOCK_ID,))
 
     @staticmethod
     def _run(row: dict[str, Any]) -> Run:

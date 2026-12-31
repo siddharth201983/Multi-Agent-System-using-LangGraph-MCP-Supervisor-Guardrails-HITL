@@ -301,3 +301,15 @@ def test_postgres_store_end_to_end():
             await store.close()
 
     asyncio.run(scenario())
+
+
+@needs_pg
+def test_postgres_stores_can_start_at_the_same_time():
+    """API and worker tasks start together: schema creation must not collide."""
+
+    async def scenario():
+        stores = [PostgresRunStore(PG) for _ in range(4)]
+        await asyncio.gather(*(s.open() for s in stores))
+        await asyncio.gather(*(s.close() for s in stores))
+
+    asyncio.run(scenario())

@@ -175,7 +175,7 @@ resource "aws_cloudfront_distribution" "web" {
   default_root_object = "index.html"
   price_class         = "PriceClass_100"
   http_version        = "http2and3"
-  web_acl_id          = var.enable_waf ? aws_wafv2_web_acl.edge[0].arn : null
+  web_acl_id          = var.enable_waf ? module.waf[0].arn : null
   wait_for_deployment = false # apply finishes sooner; the site is live a few minutes later
 
   origin {
@@ -234,87 +234,11 @@ resource "aws_cloudfront_distribution" "web" {
   }
 }
 
-# ---- AWS WAF (CloudFront scope lives in us-east-1) ----
-resource "aws_wafv2_web_acl" "edge" {
-  count    = var.enable_waf ? 1 : 0
-  provider = aws.us_east_1
-
-  name  = "${local.name}-edge"
-  scope = "CLOUDFRONT"
-
-  default_action {
-    allow {}
-  }
-
-  # Denial of wallet at the edge: one IP can't flood the API.
-  rule {
-    name     = "rate-limit-per-ip"
-    priority = 0
-    action {
-      block {}
-    }
-    statement {
-      rate_based_statement {
-        limit              = var.waf_rate_limit_per_5min
-        aggregate_key_type = "IP"
-      }
-    }
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "rate-limit-per-ip"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  rule {
-    name     = "aws-common"
-    priority = 1
-    override_action {
-      none {}
-    }
-    statement {
-      managed_rule_group_statement {
-        vendor_name = "AWS"
-        name        = "AWSManagedRulesCommonRuleSet"
-        # Travel requests can be longer than this rule's 8 KB body limit;
-        # the API enforces its own 64 KB cap.
-        rule_action_override {
-          name = "SizeRestrictions_BODY"
-          action_to_use {
-            count {}
-          }
-        }
-      }
-    }
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "aws-common"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  rule {
-    name     = "aws-known-bad-inputs"
-    priority = 2
-    override_action {
-      none {}
-    }
-    statement {
-      managed_rule_group_statement {
-        vendor_name = "AWS"
-        name        = "AWSManagedRulesKnownBadInputsRuleSet"
-      }
-    }
-    visibility_config {
-      cloudwatch_metrics_enabled = true
-      metric_name                = "aws-known-bad-inputs"
-      sampled_requests_enabled   = true
-    }
-  }
-
-  visibility_config {
-    cloudwatch_metrics_enabled = true
-    metric_name                = "${local.name}-edge"
-    sampled_requests_enabled   = true
-  }
+# ---- AWS WAF (deploy/modules/waf; CloudFront scope lives in us-east-1) ----
+module "waf" {
+  source              = "../modules/waf"
+  count               = var.enable_waf ? 1 : 0
+  providers           = { aws = aws.us_east_1 }
+  name                = "${local.name}-edge"
+  rate_limit_per_5min = var.waf_rate_limit_per_5min
 }
