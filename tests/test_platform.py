@@ -234,3 +234,9 @@ def test_weather_server_errors_never_echo_the_request_url(monkeypatch):
         weather._request_json("https://api.openweathermap.org/x", {"appid": "SUPERSECRET"})
     assert "SUPERSECRET" not in str(info.value) and "HTTP 401" in str(info.value)
     assert info.value.__cause__ is None
+
+
+def test_tripmate_region_wins_over_the_platform_variables(monkeypatch):
+    monkeypatch.setenv("AWS_REGION", "eu-west-1")
+    monkeypatch.setenv("TRIPMATE_AWS_REGION", "us-east-1")
+    assert Settings(_env_file=None).aws_region == "us-east-1"

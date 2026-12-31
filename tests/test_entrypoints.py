@@ -217,3 +217,13 @@ def test_bff_marks_the_run_failed_when_the_agent_cannot_be_reached(lambda_env):
     assert status == 500 and "Reference" in body["error"]
     runs = list(store._runs.values())
     assert runs[0].status == "failed"
+
+
+def test_bff_refuses_requests_that_skip_cloudfront(lambda_env, monkeypatch):
+    monkeypatch.setenv("ORIGIN_VERIFY_SECRET", "s3cret-from-terraform")
+    event = http_event("GET /v1/runs/{run_id}", run_id="run-x")
+    assert call(event)[0] == 403
+    event["headers"] = {"x-origin-verify": "wrong"}
+    assert call(event)[0] == 403
+    event["headers"] = {"x-origin-verify": "s3cret-from-terraform"}
+    assert call(event)[0] == 404  # through the check; the run just doesn't exist

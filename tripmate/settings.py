@@ -27,7 +27,12 @@ class Settings(BaseSettings):
 
     # ---- Where and how it runs ----
     app_env: Literal["local", "dev", "prod"] = "local"
-    aws_region: str = Field(default="us-east-1", validation_alias=AliasChoices("AWS_REGION", "AWS_DEFAULT_REGION"))
+    # TRIPMATE_AWS_REGION first: the deploy templates set it, so they never
+    # have to touch a variable name the platform may reserve.
+    aws_region: str = Field(
+        default="us-east-1",
+        validation_alias=AliasChoices("TRIPMATE_AWS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"),
+    )
 
     # ---- Models (Claude on Amazon Bedrock) ----
     fast_model: str = Field(DEFAULT_FAST_MODEL, validation_alias="TRIPMATE_FAST_MODEL")

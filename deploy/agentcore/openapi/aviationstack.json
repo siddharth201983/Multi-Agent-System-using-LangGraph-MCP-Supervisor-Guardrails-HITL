@@ -1,0 +1,39 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "AviationStack (the parts TripMate uses)",
+    "version": "1.0.0",
+    "description": "Airports and airlines. The access_key is added by AgentCore Gateway from AgentCore Identity, so it is not a parameter here."
+  },
+  "servers": [{ "url": "https://api.aviationstack.com/v1" }],
+  "paths": {
+    "/airports": {
+      "get": {
+        "operationId": "listAirports",
+        "summary": "List airports",
+        "description": "Returns airports with IATA and ICAO codes, city and country.",
+        "parameters": [
+          { "name": "limit", "in": "query", "required": false, "description": "How many results (1-100).", "schema": { "type": "integer", "minimum": 1, "maximum": 100 } },
+          { "name": "offset", "in": "query", "required": false, "description": "How many results to skip.", "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": {
+          "200": { "description": "A page of airports.", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      }
+    },
+    "/airlines": {
+      "get": {
+        "operationId": "listAirlines",
+        "summary": "List airlines",
+        "description": "Returns airlines with IATA and ICAO codes and country.",
+        "parameters": [
+          { "name": "limit", "in": "query", "required": false, "description": "How many results (1-100).", "schema": { "type": "integer", "minimum": 1, "maximum": 100 } },
+          { "name": "offset", "in": "query", "required": false, "description": "How many results to skip.", "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": {
+          "200": { "description": "A page of airlines.", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      }
+    }
+  }
+}

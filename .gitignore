@@ -219,3 +219,10 @@ __marimo__/
 
 # Eval run outputs (each run writes a timestamped report)
 evals/results/
+
+# Terraform: local state and build output of the deploy kits
+.terraform/
+*.tfstate
+*.tfstate.*
+*.plan
+deploy/**/build/

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import logging
 import os
@@ -61,6 +62,11 @@ def get_agentcore() -> Any:
         import boto3
         from botocore.config import Config
 
+        if "bedrock-agentcore" not in boto3.session.Session().get_available_services():
+            # The runtime's bundled boto3 is too old. Fix: bundle boto3 in the
+            # zip (deploy/agentcore/RUNBOOK.md, "If the BFF can't find AgentCore").
+            log.error("boto3_without_agentcore", extra={"boto3": boto3.__version__})
+
         _agentcore = boto3.client(
             "bedrock-agentcore",
             region_name=os.environ.get("AWS_REGION", "us-east-1"),
@@ -89,6 +95,16 @@ def _body(event: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("body must be a JSON object")
     return data
+
+
+def _from_cloudfront(event: dict[str, Any]) -> bool:
+    """CloudFront adds a secret header; requests that skip it (straight to the
+    execute-api URL, around the WAF) are refused. Unset locally."""
+    expected = os.environ.get("ORIGIN_VERIFY_SECRET", "")
+    if not expected:
+        return True
+    received = (event.get("headers") or {}).get("x-origin-verify", "")
+    return hmac.compare_digest(received.encode(), expected.encode())
 
 
 def _owner(event: dict[str, Any]) -> str:
@@ -123,6 +139,8 @@ async def _invoke(job: Job) -> None:
 
 async def handle(event: dict[str, Any]) -> dict[str, Any]:
     route = event.get("routeKey", "")
+    if not _from_cloudfront(event):
+        return _response(403, {"error": "Forbidden."})
     try:
         owner = _owner(event)
     except PermissionError:

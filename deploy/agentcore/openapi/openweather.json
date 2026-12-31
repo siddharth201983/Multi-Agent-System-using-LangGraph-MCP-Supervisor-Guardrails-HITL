@@ -1,0 +1,40 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "OpenWeatherMap (the parts TripMate uses)",
+    "version": "1.0.0",
+    "description": "Current weather and the 3-hourly forecast for a city. The appid is added by AgentCore Gateway from AgentCore Identity, so it is not a parameter here."
+  },
+  "servers": [{ "url": "https://api.openweathermap.org/data/2.5" }],
+  "paths": {
+    "/weather": {
+      "get": {
+        "operationId": "getCurrentWeather",
+        "summary": "Current weather for a city",
+        "description": "Temperature, conditions, humidity and wind for a city.",
+        "parameters": [
+          { "name": "q", "in": "query", "required": true, "description": "City name, optionally with a country code, e.g. Tokyo or Paris,FR.", "schema": { "type": "string" } },
+          { "name": "units", "in": "query", "required": false, "description": "metric or imperial.", "schema": { "type": "string", "enum": ["metric", "imperial"] } }
+        ],
+        "responses": {
+          "200": { "description": "Current weather.", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      }
+    },
+    "/forecast": {
+      "get": {
+        "operationId": "getForecast",
+        "summary": "3-hourly forecast for a city",
+        "description": "Forecast in 3-hour steps for up to 5 days.",
+        "parameters": [
+          { "name": "q", "in": "query", "required": true, "description": "City name, optionally with a country code.", "schema": { "type": "string" } },
+          { "name": "units", "in": "query", "required": false, "description": "metric or imperial.", "schema": { "type": "string", "enum": ["metric", "imperial"] } },
+          { "name": "cnt", "in": "query", "required": false, "description": "Number of 3-hour steps to return (1-40).", "schema": { "type": "integer", "minimum": 1, "maximum": 40 } }
+        ],
+        "responses": {
+          "200": { "description": "Forecast.", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      }
+    }
+  }
+}
