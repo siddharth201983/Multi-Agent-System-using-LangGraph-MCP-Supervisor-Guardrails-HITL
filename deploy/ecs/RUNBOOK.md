@@ -300,6 +300,8 @@ failing. The worker drains for up to 120 seconds on the way out.
 | Symptom | Likely cause and fix |
 |---|---|
 | Apply fails just after creating a role (AccessDenied) | IAM changes take a few seconds to spread. Run `terraform apply` again. |
+| Apply stops with "lookup sqs.us-east-1.amazonaws.com: no such host" (or another service) | Your machine's DNS failed for that one call: AWS never saw it, so nothing was made for that resource. Check the service answers now (for SQS, `aws sqs list-queues`), then follow the next row. |
+| Apply stopped partway (any error) | What it made is in the state: don't destroy it. A saved plan can't be applied twice, so fix the cause, run step 4's `terraform plan -out=tripmate.plan` again, check it adds only what is missing (0 to change, 0 to destroy), and apply that. |
 | Tasks start and stop again | Read the log: `Invalid TripMate settings` names the bad setting; `exec format error` means the image wasn't built for `linux/arm64`. |
 | CloudFront returns 502 or 504 | The API task isn't healthy yet (check step 7), or the VPC origin is still deploying (up to about 10 minutes after create). |
 | The gateway service never becomes stable | Read the gateway log group: the `db-init` stream must end with `role litellm and schema litellm are ready`. "the database refused or failed" there means the master secret or TLS; a `gateway` stream that stops at the migrations means the role. |

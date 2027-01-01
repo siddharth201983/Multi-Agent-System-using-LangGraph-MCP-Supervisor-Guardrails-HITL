@@ -107,7 +107,7 @@ data "aws_ec2_managed_prefix_list" "cloudfront" {
 
 resource "aws_security_group" "alb" {
   name        = "${local.name}-alb"
-  description = "Internal ALB: only CloudFront's origin-facing addresses"
+  description = "Internal ALB: only CloudFront origin-facing addresses" # EC2 rejects an apostrophe here
   vpc_id      = aws_vpc.main.id
 }
 
