@@ -1,0 +1,26 @@
+# LiteLLM config for Plan A's private LLM gateway (design: docs/design/2027-01-01-llm-gateway-design.md).
+# Nothing secret lives here: the master key and the database URL come from the
+# environment (ECS secrets), and Bedrock credentials from the task role.
+model_list:
+  - model_name: fast
+    litellm_params:
+      model: bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0
+      aws_region_name: os.environ/AWS_REGION
+  - model_name: smart
+    litellm_params:
+      model: bedrock/us.anthropic.claude-sonnet-4-6
+      aws_region_name: os.environ/AWS_REGION
+
+router_settings:
+  # If Sonnet fails (throttled, overloaded, timed out), answer with Haiku; the
+  # app reads which model answered from the x-litellm-model-group header.
+  fallbacks: [{"smart": ["fast"]}]
+  num_retries: 1
+  timeout: 80
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+
+litellm_settings:
+  json_logs: true

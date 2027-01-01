@@ -1,0 +1,72 @@
+"""The gateway image (deploy/ecs/gateway): its LiteLLM config and its entrypoint."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tripmate.settings import DEFAULT_FAST_MODEL, DEFAULT_SMART_MODEL
+
+GATEWAY = Path(__file__).resolve().parents[1] / "deploy" / "ecs" / "gateway"
+PINNED = "ghcr.io/berriai/litellm-database@sha256:d8cd8c5b8bde7e3959b22f5adbd5492d5a12be143173ebb1c7a4f30d07028005"
+
+
+def _config():
+    return yaml.safe_load((GATEWAY / "config.yaml").read_text())
+
+
+def _entrypoint():
+    spec = importlib.util.spec_from_file_location("gateway_entrypoint", GATEWAY / "entrypoint.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_aliases_map_to_the_app_default_models():
+    models = {m["model_name"]: m["litellm_params"]["model"] for m in _config()["model_list"]}
+    assert models == {"fast": f"bedrock/{DEFAULT_FAST_MODEL}", "smart": f"bedrock/{DEFAULT_SMART_MODEL}"}
+
+
+def test_router_falls_back_from_smart_to_fast_with_bounded_retries():
+    router = _config()["router_settings"]
+    assert router["fallbacks"] == [{"smart": ["fast"]}]
+    assert router["num_retries"] <= 1
+
+
+def test_secrets_come_from_the_environment_not_the_file():
+    general = _config()["general_settings"]
+    assert general["master_key"] == "os.environ/LITELLM_MASTER_KEY"
+    assert general["database_url"] == "os.environ/DATABASE_URL"
+    assert "sk-" not in (GATEWAY / "config.yaml").read_text()
+
+
+def test_dockerfile_pins_litellm_and_keeps_the_price_list_offline():
+    dockerfile = (GATEWAY / "Dockerfile").read_text()
+    assert f"FROM {PINNED}" in dockerfile
+    assert "LITELLM_LOCAL_MODEL_COST_MAP=True" in dockerfile
+
+
+def test_gateway_runs_as_a_non_root_user():
+    lines = (GATEWAY / "Dockerfile").read_text().splitlines()
+    assert "USER 10001:10001" in lines
+
+
+def test_database_url_encodes_the_password_and_sets_the_schema():
+    url = _entrypoint().database_url(
+        host="db.internal", port="5432", name="tripmate", user="tripmate", password="p@ss:w/rd?#"
+    )
+    assert url == "postgresql://tripmate:p%40ss%3Aw%2Frd%3F%23@db.internal:5432/tripmate?schema=litellm"
+
+
+def test_entrypoint_refuses_to_start_without_database_parts(monkeypatch):
+    for name in ("DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD", "DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DB_HOST", "db.internal")
+    monkeypatch.setenv("DB_PASSWORD", "never-print-this")
+
+    with pytest.raises(SystemExit) as info:
+        _entrypoint().database_url_from_env()
+
+    assert "DB_NAME" in str(info.value) and "DB_USER" in str(info.value)
+    assert "never-print-this" not in str(info.value)
