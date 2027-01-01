@@ -5,7 +5,8 @@ TripMate architecture diagrams, as code (mingrammer `diagrams`).
 Drawn from the code on branch feat/production-ready (31 Dec 2026), after the production fixes. Built
 and tested: the tripmate/ package (async LangGraph graph, background runs, sign-in, quotas, MCP
 sessions), the web UI, CI, and the Terraform for both deployments: Plan A (diagram 1, deploy/ecs: ECS
-Fargate behind CloudFront and an internal ALB, SQS workers, RDS) and Plan B (diagram 1b,
+Fargate behind CloudFront and an internal ALB, SQS workers, RDS, and the LLM gateway designed on
+1 Jan 2027, drawn as a network) and Plan B (diagram 1b,
 deploy/agentcore: Amazon Bedrock AgentCore). In use in AWS today: Claude on Amazon Bedrock and the
 least-privilege IAM identity. Neither plan is deployed yet; their boxes say "Terraform written".
 
@@ -93,100 +94,117 @@ def diagram(flow, **extra):
 
 
 # =========================================================================== #
-# 1. PLAN A: TRIPMATE ON ECS FARGATE (Terraform: deploy/ecs), THE FULL ARCHITECTURE ON ONE PAGE.
+# 1. PLAN A (ECS FARGATE): THE WHOLE DESIGN ON ONE PAGE, AS A NETWORK, WITH THE LLM GATEWAY
+#    (Terraform: deploy/ecs; gateway design: docs/design/2027-01-01-llm-gateway-design.md).
 #
-# CloudFront (+ WAF) reaches an INTERNAL ALB through a VPC origin, so nothing but CloudFront is public.
-# The API service records the run (owner, quota) in RDS and puts a job on SQS; the worker service runs
-# the graph, with long-lived stdio MCP servers inside its task, Bedrock through a VPC endpoint and the
-# tool APIs through the NAT. The browser polls the run; approval queues a resume job.
+# Two ways into the private subnets, kept apart on purpose. User traffic (north-south) comes through
+# CloudFront (+ WAF), the VPC origin and the internal ALB. Service-to-service traffic (east-west) goes from
+# the worker straight to the LLM gateway, found by a private Cloud Map name; the gateway is NOT behind the
+# ALB, because the ALB is CloudFront's origin, the public door. Dashed boxes are security groups. The API
+# records each run and queues a job; a worker runs the graph; only the gateway may invoke the models.
 # =========================================================================== #
-f = Flow("full", "tripmate-01-full", "Plan A (ECS Fargate): TripMate on one page (Terraform in deploy/ecs)")
-a_ask = f.step("A traveller signs in and asks for a trip")
-a_queue = f.step("The API records the run and queues a job")
+SG = {"style": "dashed", "bgcolor": "white", "pencolor": "#6b7a90", "fontsize": "11"}
+f = Flow("full", "tripmate-01-full",
+         "Plan A (ECS Fargate) network: VPC, subnets, security groups and the proposed LLM gateway")
+a_in = f.step("A request reaches CloudFront, the only public door")
+a_origin = f.step("CloudFront enters the VPC through the VPC origin")
+a_api_s = f.step("The ALB hands /v1 calls to the API tasks")
+a_queue = f.step("The API records the run, queues a job and answers 202")
 a_take = f.step("A worker takes the job")
-a_fast = f.step("Guardrail and routing run on the fast model")
-a_tools = f.step("Flight, hotel and weather agents run in parallel")
-a_draft = f.step("Sonnet drafts, and a critic checks the draft")
-a_pause = f.step("The run pauses and its state is saved")
-a_poll = f.step("The browser polls, and the traveller approves")
-a_final = f.step("A worker resumes the run and writes the final plan")
-a_keys = f.step("Keys and permissions")
-a_logs = f.step("Logs and alarms")
-a_ship = f.step("How new code gets there")
-a_evals = f.step("How quality is measured")
-with diagram(f, ranksep="1.1"):
+a_dns = f.step("The worker finds the gateway by a private DNS name")
+a_call = f.step("The worker calls the gateway directly, not through the ALB")
+a_model = f.step("Only the gateway may invoke the models")
+a_guard = f.step("The guardrail check stays in the app")
+a_tools = f.step("Tool calls leave through the NAT gateway")
+a_pause = f.step("The run pauses, the browser polls, the traveller approves")
+a_spend = f.step("The gateway keeps keys, budgets and spend in Postgres")
+a_evals = f.step("The eval job is a second consumer with its own key")
+a_start = f.step("Keys, roles and images at task start")
+a_ops = f.step("Logs, alarms and how new code gets there")
+with diagram(f, ranksep="0.9", nodesep="0.5"):
     users = AwsUsers("Travellers\nbrowser", nodeid="travellers")
-    dev = User("Developer\nbuilds · evals", nodeid="developer")
-    with Cluster("AWS account  ·  us-east-1  ·  Terraform written, not deployed"):
-        with Cluster("Edge"):
-            cdn = CloudFront("CloudFront\nHTTPS · VPC origin", nodeid="a_cloudfront")
+    dev = User("Developer\nbuilds · deploys", nodeid="developer")
+    with Cluster("AWS account  ·  us-east-1  ·  Terraform written, not deployed  ·  gateway parts proposed"):
+        with Cluster("Edge (global)"):
+            cdn = CloudFront("CloudFront\nthe only public door", nodeid="a_cloudfront")
             waf = WAF("AWS WAF\nmanaged rules · rate limit", nodeid="a_waf")
         cog = Cognito("Cognito\nsign-in (PKCE)", nodeid="a_cognito")
-        with Cluster("VPC  ·  two AZs"):
+        cmap = CloudMap("Cloud Map  (proposed)\nprivate DNS\nlitellm.<namespace>", nodeid="cloudmap")
+        with Cluster("VPC 10.20.0.0/16  ·  two AZs"):
             with Cluster("Public subnets"):
-                nat = NATGateway("NAT gateway\none, or one per AZ", nodeid="nat")
+                nat = NATGateway("NAT gateway\n1 at test size · 2 with ha", nodeid="nat")
             with Cluster("Private subnets"):
-                alb = ALB("Internal ALB\nno public address", nodeid="alb")
-                with Cluster("ECS Fargate  ·  ARM64  ·  one image"):
-                    api = Fargate("API service\nFastAPI /v1 · owner · quotas", nodeid="a_api")
-                    worker = Fargate("Worker service\nthe LangGraph graph", nodeid="a_worker")
-                    mcp_w = Python("Weather MCP server\nstdio, long-lived", nodeid="mcp_weather")
-                    mcp_a = Python("AviationStack MCP 1.8.1\nstdio, long-lived", nodeid="mcp_aviation")
-                rds = RDSPostgresqlInstance("RDS PostgreSQL 17\ncheckpoints + runs", nodeid="rds")
-                vpce = Endpoint("VPC endpoint\nbedrock-runtime", nodeid="vpce")
+                with Cluster("SG alb  ·  in: 80 from CloudFront's prefix list only", graph_attr=SG):
+                    alb = ALB("Internal ALB\nCloudFront's origin\nno public address", nodeid="alb")
+                with Cluster("SG app  ·  in: 8000 from alb", graph_attr=SG):
+                    api = Fargate("API tasks\n/v1 · owner · quota", nodeid="a_api")
+                    worker = Fargate("Worker tasks\nthe LangGraph graph\n+ 2 MCP servers (stdio)", nodeid="a_worker")
+                    evaljob = Fargate("Eval job  (proposed)\none-off task", nodeid="eval_job")
+                with Cluster("SG gateway (proposed)  ·  in: 4000 from app only", graph_attr=SG):
+                    gw = Fargate("LLM gateway  (proposed)\nLiteLLM · fast / smart\nkeys · budgets · fallback",
+                                 nodeid="gw_litellm")
+                with Cluster("SG db  ·  in: 5432 from app + gateway", graph_attr=SG):
+                    rds = RDSPostgresqlInstance("RDS PostgreSQL 17\nruns · checkpoints\n+ schema litellm (proposed)",
+                                                nodeid="rds")
+                with Cluster("SG endpoints  ·  in: 443 from app + gateway", graph_attr=SG):
+                    vpce = Endpoint("Interface endpoint\nbedrock-runtime", nodeid="vpce")
+                s3e = Endpoint("S3 gateway endpoint\nfree · ECR image layers", nodeid="s3_endpoint")
         sqs = SQS("SQS jobs queue\n+ dead-letter queue", nodeid="a_sqs")
-        with Cluster("Amazon Bedrock  (in use today)"):
-            haiku = Bedrock("Claude Haiku 4.5\nfast tier", nodeid="haiku")
-            sonnet = Bedrock("Claude Sonnet 4.6\nsmart tier", nodeid="sonnet")
-            bguard = Bedrock("Bedrock Guardrails\npinned version", nodeid="bedrock_guardrails")
-        secrets = SecretsManager("Secrets Manager\ntool keys · DB password", nodeid="secrets")
-        role = IAMRole("Task roles\napi: SendMessage only\nworker: Bedrock + queue", nodeid="task_role")
+        secrets = SecretsManager("Secrets Manager\ntool keys · gateway keys\nDB password", nodeid="secrets")
+        role = IAMRole("Task roles\napi: queue only · worker: guardrail\ngateway: InvokeModel", nodeid="task_role")
         logs = CloudwatchLogs("CloudWatch\nJSON logs · 2 alarms", nodeid="cloudwatch")
         ecr = ECR("ECR\nimmutable image tags", nodeid="ecr")
+        with Cluster("Amazon Bedrock  (in use today)"):
+            haiku = Bedrock("Claude Haiku 4.5\nalias: fast", nodeid="haiku")
+            sonnet = Bedrock("Claude Sonnet 4.6\nalias: smart", nodeid="sonnet")
+            bguard = Bedrock("Bedrock Guardrails\npinned version", nodeid="bedrock_guardrails")
     with Cluster("Third-party APIs  (internet)"):
-        tavily = Internet("Tavily MCP\nremote, HTTPS", nodeid="tavily")
+        tavily = Internet("Tavily MCP", nodeid="tavily")
         av_api = Internet("AviationStack API", nodeid="aviationstack_api")
         owm = Internet("OpenWeatherMap API", nodeid="openweather")
     with Cluster("Delivery"):
         gh = Github("GitHub repo", nodeid="github")
         gha = GithubActions("GitHub Actions CI\nlint · types · audit · tests", nodeid="gha")
 
-    f.link(users, cdn, a_ask, "HTTPS + access token", color=RED)
-    f.link(waf, cdn, a_ask, "attached", style="dotted")
-    f.link(cdn, alb, a_ask, "VPC origin", color=GREEN)
-    f.link(alb, api, a_ask, "POST /v1/runs", color=GREEN)
-    f.link(api, cog, a_ask, "verify token (JWKS)", style="dotted")
+    # North-south: the user path.
+    f.link(users, cog, a_in, "sign-in (PKCE)", style="dotted")
+    f.link(users, cdn, a_in, "HTTPS + access token", color=RED)
+    f.link(waf, cdn, a_in, "attached", style="dotted")
+    f.link(cdn, alb, a_origin, "VPC origin · port 80", color=GREEN)
+    f.link(alb, api, a_api_s, "/v1 · port 8000", color=GREEN)
+    f.link(api, cog, a_api_s, "verify token (JWKS)", style="dotted", constraint="false")
     f.link(api, rds, a_queue, "run + owner + quota", color=GREEN)
     f.link(api, sqs, a_queue, "job", color=GREEN)
     f.link(api, users, a_queue, "202 + run_id", style="dashed", constraint="false")
     f.link(sqs, worker, a_take, "long poll", color=GREEN)
-    f.link(worker, vpce, a_fast, "InvokeModel", color=GREEN)
-    f.link(vpce, haiku, a_fast, "guardrail · route_request tool", color=GREEN)
-    f.link(vpce, bguard, a_fast, "ApplyGuardrail", color=GREEN, style="dashed")
-    f.link(worker, mcp_w, a_tools, "stdio session")
-    f.link(worker, mcp_a, a_tools, "stdio session")
-    f.link(worker, nat, a_tools, "Tavily search")
-    f.link(mcp_w, nat, a_tools, "OpenWeatherMap call")
-    f.link(mcp_a, nat, a_tools, "AviationStack call")
+    # East-west: service to service, never through the ALB.
+    f.link(worker, cmap, a_dns, "resolve litellm.<namespace>", style="dotted")
+    f.link(gw, cmap, a_dns, "tasks registered by ECS", style="dotted", constraint="false")
+    f.link(worker, gw, a_call, "port 4000 · worker key\n(not via the public door)", color=GREEN)
+    f.link(gw, vpce, a_model, "443 · InvokeModel (SigV4)", color=GREEN)
+    f.link(vpce, haiku, a_model, "fast", color=GREEN)
+    f.link(vpce, sonnet, a_model, "smart (falls back to fast)", color=GREEN)
+    f.link(worker, vpce, a_guard, "443 · ApplyGuardrail", color=GREEN, style="dashed")
+    f.link(vpce, bguard, a_guard, "input + output check", color=GREEN, style="dashed")
+    f.link(worker, nat, a_tools, "tool calls")
     f.link(nat, tavily, a_tools, "HTTPS search", color=RED)
-    f.link(nat, owm, a_tools, "HTTPS weather", color=RED)
     f.link(nat, av_api, a_tools, "HTTPS flights", color=RED)
-    f.link(vpce, sonnet, a_draft, "draft (Haiku if throttled)", color=GREEN)
-    f.steps[a_draft - 1]["n"] += ["a_worker", "haiku"]
-    f.link(worker, rds, a_pause, "checkpoint + progress", color=GREEN)
-    f.link(users, cdn, a_poll, "poll every 2 s · approve", color=RED)
-    f.steps[a_poll - 1]["n"] += ["alb", "a_api", "rds", "a_sqs"]
-    f.link(rds, worker, a_final, "resume from checkpoint", color=GREEN, style="dashed")
-    f.steps[a_final - 1]["n"] += ["a_sqs", "sonnet"]
-    f.link(secrets, worker, a_keys, "keys at task start", style="dotted")
-    f.link(role, worker, a_keys, "temporary credentials", style="dotted")
-    f.link(worker, logs, a_logs, "JSON logs, run_id", style="dotted")
-    f.link(api, logs, a_logs, "JSON logs", style="dotted")
-    f.link(gh, gha, a_ship, "push / PR")
-    f.link(dev, ecr, a_ship, "build + push (runbook)")
-    f.link(ecr, api, a_ship, "rolling deploy", style="dashed")
-    f.link(dev, haiku, a_evals, "run_evals.py", style="dashed")
-    f.link(dev, sonnet, a_evals, "e2e + judge", style="dashed")
+    f.link(nat, owm, a_tools, "HTTPS weather", color=RED)
+    f.link(worker, rds, a_pause, "checkpoint · progress · resume", color=GREEN, style="dashed")
+    f.link(users, cdn, a_pause, "poll every 2 s · approve", color=RED)
+    f.steps[a_pause - 1]["n"] += ["alb", "a_api", "a_sqs"]
+    f.link(gw, rds, a_spend, "5432 · keys · budgets · spend", color=GREEN)
+    f.link(evaljob, gw, a_evals, "port 4000 · evals key\n(its own budget)", color=GREEN)
+    secrets >> Edge(style="invis") >> cmap  # layout only: keeps Cloud Map in the top row, beside the gateway
+    f.link(secrets, worker, a_start, "tool keys · worker key", style="dotted")
+    f.link(secrets, gw, a_start, "master key · DB secret", style="dotted")
+    f.link(role, gw, a_start, "temporary credentials", style="dotted")
+    f.link(s3e, worker, a_start, "image layers (free)", style="dotted")
+    f.link(worker, logs, a_ops, "JSON logs, run_id", style="dotted")
+    f.link(gw, logs, a_ops, "JSON logs", style="dotted")
+    f.link(gh, gha, a_ops, "push / PR")
+    f.link(dev, ecr, a_ops, "build + push (runbook)")
+    f.link(ecr, api, a_ops, "rolling deploy", style="dashed")
 
 
 # =========================================================================== #
@@ -572,100 +590,6 @@ with diagram(f, ranksep="1.1"):
     f.link(q_gha, evals, q_ci, "--dry-run every PR", style="dashed")
     f.link(q_dev, q_ecr, q_ship, "docker buildx push")
     f.link(q_ecr, q_ecs, q_ship, "terraform apply -var image_tag")
-
-
-# =========================================================================== #
-# 7. PLAN A (ECS FARGATE): THE NETWORK, WITH THE PROPOSED LLM GATEWAY
-#    (design: docs/design/2027-01-01-llm-gateway-design.md).
-#
-# Two ways into the private subnets, kept apart on purpose. User traffic (north-south) comes through
-# CloudFront, the VPC origin and the internal ALB. Service-to-service traffic (east-west) goes from the
-# worker straight to the LLM gateway, found by a private Cloud Map name. The gateway is NOT behind the ALB:
-# the ALB is CloudFront's origin, the public door. Security groups are the dashed boxes. The gateway, Cloud
-# Map, the eval job and the gateway's security group are proposed, not built; the rest is Plan A's Terraform.
-# =========================================================================== #
-SG = {"style": "dashed", "bgcolor": "white", "pencolor": "#6b7a90", "fontsize": "11"}
-f = Flow("network", "tripmate-07-network",
-         "Plan A (ECS Fargate) network: VPC, subnets, security groups and the proposed LLM gateway")
-n_in = f.step("A request reaches CloudFront, the only public door")
-n_origin = f.step("CloudFront enters the VPC through the VPC origin")
-n_api = f.step("The ALB hands /v1 calls to the API tasks")
-n_queue = f.step("The API queues a job and a worker takes it")
-n_dns = f.step("The worker finds the gateway by a private DNS name")
-n_call = f.step("The worker calls the gateway directly, not through the ALB")
-n_model = f.step("Only the gateway may invoke the models")
-n_spend = f.step("The gateway keeps keys, budgets and spend in Postgres")
-n_guard = f.step("The guardrail check stays in the app")
-n_evals = f.step("The eval job is a second consumer with its own key")
-n_tools = f.step("Tool calls leave through the NAT gateway")
-n_start = f.step("Keys and images at task start")
-with diagram(f, ranksep="0.9", nodesep="0.5"):
-    users = AwsUsers("Travellers\nbrowser", nodeid="travellers")
-    with Cluster("AWS account  ·  us-east-1  ·  Terraform written, not deployed  ·  gateway parts proposed"):
-        with Cluster("Edge (global)"):
-            cdn = CloudFront("CloudFront\nthe only public door", nodeid="a_cloudfront")
-            waf = WAF("AWS WAF\nmanaged rules · rate limit", nodeid="a_waf")
-        cog = Cognito("Cognito\nsign-in (PKCE)", nodeid="a_cognito")
-        cmap = CloudMap("Cloud Map  (proposed)\nprivate DNS\nlitellm.<namespace>", nodeid="cloudmap")
-        with Cluster("VPC 10.20.0.0/16  ·  two AZs"):
-            with Cluster("Public subnets"):
-                nat = NATGateway("NAT gateway\n1 at test size · 2 with ha", nodeid="nat")
-            with Cluster("Private subnets"):
-                with Cluster("SG alb  ·  in: 80 from CloudFront's prefix list only", graph_attr=SG):
-                    alb = ALB("Internal ALB\nCloudFront's origin\nno public address", nodeid="alb")
-                with Cluster("SG app  ·  in: 8000 from alb", graph_attr=SG):
-                    api = Fargate("API tasks\n/v1 · owner · quota", nodeid="a_api")
-                    worker = Fargate("Worker tasks\nthe LangGraph graph", nodeid="a_worker")
-                    evaljob = Fargate("Eval job  (proposed)\none-off task", nodeid="eval_job")
-                with Cluster("SG gateway (proposed)  ·  in: 4000 from app only", graph_attr=SG):
-                    gw = Fargate("LLM gateway  (proposed)\nLiteLLM · fast / smart\nkeys · budgets · fallback",
-                                 nodeid="gw_litellm")
-                with Cluster("SG db  ·  in: 5432 from app + gateway", graph_attr=SG):
-                    rds = RDSPostgresqlInstance("RDS PostgreSQL 17\nruns · checkpoints\n+ schema litellm (proposed)",
-                                                nodeid="rds")
-                with Cluster("SG endpoints  ·  in: 443 from app + gateway", graph_attr=SG):
-                    vpce = Endpoint("Interface endpoint\nbedrock-runtime", nodeid="vpce")
-                s3e = Endpoint("S3 gateway endpoint\nfree · ECR image layers", nodeid="s3_endpoint")
-        sqs = SQS("SQS jobs queue\n+ dead-letter queue", nodeid="a_sqs")
-        secrets = SecretsManager("Secrets Manager\ntool keys · gateway keys\nDB password", nodeid="secrets")
-        with Cluster("Amazon Bedrock  (in use today)"):
-            haiku = Bedrock("Claude Haiku 4.5\nalias: fast", nodeid="haiku")
-            sonnet = Bedrock("Claude Sonnet 4.6\nalias: smart", nodeid="sonnet")
-            bguard = Bedrock("Bedrock Guardrails\npinned version", nodeid="bedrock_guardrails")
-    with Cluster("Third-party APIs  (internet)"):
-        tavily = Internet("Tavily MCP", nodeid="tavily")
-        av_api = Internet("AviationStack API", nodeid="aviationstack_api")
-        owm = Internet("OpenWeatherMap API", nodeid="openweather")
-
-    # North-south: the user path.
-    f.link(users, cog, n_in, "sign-in (PKCE)", style="dotted")
-    f.link(users, cdn, n_in, "HTTPS + access token", color=RED)
-    f.link(waf, cdn, n_in, "attached", style="dotted")
-    f.link(cdn, alb, n_origin, "VPC origin · port 80", color=GREEN)
-    f.link(alb, api, n_api, "/v1 · port 8000", color=GREEN)
-    f.link(api, cog, n_api, "verify token (JWKS)", style="dotted", constraint="false")
-    f.link(api, rds, n_queue, "run + owner + quota", color=GREEN)
-    f.link(api, sqs, n_queue, "job", color=GREEN)
-    f.link(sqs, worker, n_queue, "long poll", color=GREEN)
-    # East-west: service to service, never through the ALB.
-    f.link(worker, cmap, n_dns, "resolve litellm.<namespace>", style="dotted")
-    f.link(gw, cmap, n_dns, "tasks registered by ECS", style="dotted", constraint="false")
-    f.link(worker, gw, n_call, "port 4000 · worker key\n(not via the public door)", color=GREEN)
-    f.link(gw, vpce, n_model, "443 · InvokeModel (SigV4)", color=GREEN)
-    f.link(vpce, haiku, n_model, "fast", color=GREEN)
-    f.link(vpce, sonnet, n_model, "smart (falls back to fast)", color=GREEN)
-    f.link(gw, rds, n_spend, "5432 · keys · budgets · spend", color=GREEN)
-    f.link(worker, vpce, n_guard, "443 · ApplyGuardrail", color=GREEN, style="dashed")
-    f.link(vpce, bguard, n_guard, "input + output check", color=GREEN, style="dashed")
-    f.link(evaljob, gw, n_evals, "port 4000 · evals key\n(its own budget)", color=GREEN)
-    f.link(worker, nat, n_tools, "tool calls")
-    f.link(nat, tavily, n_tools, "HTTPS search", color=RED)
-    f.link(nat, av_api, n_tools, "HTTPS flights", color=RED)
-    f.link(nat, owm, n_tools, "HTTPS weather", color=RED)
-    secrets >> Edge(style="invis") >> cmap  # layout only: keeps Cloud Map in the top row, beside the gateway
-    f.link(secrets, worker, n_start, "tool keys · worker key", style="dotted")
-    f.link(secrets, gw, n_start, "master key · DB secret", style="dotted")
-    f.link(s3e, worker, n_start, "image layers (free)", style="dotted")
 
 
 (HERE / "flows.json").write_text(json.dumps(

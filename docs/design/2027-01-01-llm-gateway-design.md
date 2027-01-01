@@ -116,7 +116,7 @@ eval job (one-off ECS task) ──virtual key──┘        │
 
 ## Network
 
-Diagram: `cloud/out/tripmate-07-network.png` (tab "Plan A network" in `TRIPMATE-ARCHITECTURE.html`).
+Diagram: `cloud/out/tripmate-01-full.png` (tab 1, "Plan A (ECS Fargate)", in `TRIPMATE-ARCHITECTURE.html`).
 
 Plan A's VPC (`10.20.0.0/16`) spans two AZs. Public subnets hold only the NAT gateway. Private
 subnets hold the internal ALB, the API, worker and gateway tasks, RDS, and the Bedrock interface
