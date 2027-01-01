@@ -43,11 +43,11 @@ os.environ.setdefault("CHECKPOINTER", "memory")
 
 from tripmate import guardrails, routing  # noqa: E402
 from tripmate.llm import (  # noqa: E402
-    BedrockLLM,
     LLMResult,
     SupportsComplete,
     UsageTracker,
     fast_model,
+    make_llm,
     parse_json_object,
     set_llm,
     smart_model,
@@ -130,6 +130,19 @@ class TrackedLLM:
         result = await self.inner.complete_tool(system, prompt, tool=tool, model=model, max_tokens=max_tokens)
         self.tracker.record(result)
         return result
+
+
+def build_clients(dry_run: bool) -> tuple[TrackedLLM, TrackedLLM, Any]:
+    """The app's model client, the judge's, and the Bedrock guardrail layer.
+
+    Live runs follow LLM_BACKEND like the app does: Bedrock directly, or, in
+    Plan A's eval job, the private LLM gateway with the evals key and budget.
+    """
+    if dry_run:
+        from evals.dry_run import make_dry_run_llm
+
+        return TrackedLLM(make_dry_run_llm()), TrackedLLM(make_dry_run_llm()), None
+    return TrackedLLM(make_llm()), TrackedLLM(make_llm()), guardrails.configured_bedrock_guardrail()
 
 
 def load_cases(name: str, limit: int | None) -> list[dict[str, Any]]:
@@ -473,14 +486,7 @@ async def amain() -> int:
     parser.add_argument("--gate", action="store_true", help="exit 1 if a metric misses its threshold")
     args = parser.parse_args()
 
-    if args.dry_run:
-        from evals.dry_run import make_dry_run_llm
-
-        app_llm, judge_llm, bedrock = TrackedLLM(make_dry_run_llm()), TrackedLLM(make_dry_run_llm()), None
-    else:
-        app_llm = TrackedLLM(BedrockLLM())
-        judge_llm = TrackedLLM(BedrockLLM())
-        bedrock = guardrails.configured_bedrock_guardrail()
+    app_llm, judge_llm, bedrock = build_clients(args.dry_run)
 
     suites = ["guardrail", "routing", "e2e"] if args.suite == "all" else [args.suite]
     results: dict[str, Any] = {}

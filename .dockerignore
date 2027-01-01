@@ -17,7 +17,7 @@ __pycache__/
 .git
 .github
 tests/
-evals/
+evals/results/
 cloud/
 deploy/
 infra/

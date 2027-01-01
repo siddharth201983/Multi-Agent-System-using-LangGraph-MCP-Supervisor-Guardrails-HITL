@@ -33,6 +33,8 @@ ENV PATH="/home/tripmate/.local/bin:${PATH}"
 
 COPY --chown=tripmate tripmate ./tripmate
 COPY --chown=tripmate ui ./ui
+# The eval harness: Plan A runs it as a one-off task through the LLM gateway.
+COPY --chown=tripmate evals ./evals
 
 EXPOSE 8000
 

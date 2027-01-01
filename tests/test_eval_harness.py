@@ -54,3 +54,33 @@ def test_gate_flags_metrics_below_threshold():
     results = {"guardrail": {"metrics": {"unsafe_blocked_rate": 0.8, "false_block_rate": 0.0}}}
     problems = check_gates(results)
     assert problems == ["guardrail.unsafe_blocked_rate = 0.8 (needs >= 0.95)"]
+
+
+def test_eval_clients_follow_llm_backend(monkeypatch):
+    """In Plan A the eval job must use the gateway (its own key and budget), not Bedrock directly."""
+    from evals.run_evals import build_clients
+    from tripmate.llm import BedrockLLM, GatewayLLM
+
+    app, judge, _ = build_clients(dry_run=False)
+    assert isinstance(app.inner, BedrockLLM) and isinstance(judge.inner, BedrockLLM)
+
+    monkeypatch.setenv("LLM_BACKEND", "gateway")
+    monkeypatch.setenv("LLM_GATEWAY_URL", "http://litellm.tripmate.local:4000")
+    monkeypatch.setenv("LLM_GATEWAY_KEY", "sk-evals-test-key-0123456789abcdef")
+    from tripmate import settings
+
+    settings.get_settings.cache_clear()
+    app, judge, _ = build_clients(dry_run=False)
+    assert isinstance(app.inner, GatewayLLM) and isinstance(judge.inner, GatewayLLM)
+
+
+def test_app_image_ships_the_eval_harness():
+    """Plan A runs the evals as a one-off task on the app image, so the image must contain evals/ (not results)."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    dockerfile = (root / "Dockerfile").read_text().splitlines()
+    ignored = {line.strip() for line in (root / ".dockerignore").read_text().splitlines()}
+    assert "COPY --chown=tripmate evals ./evals" in dockerfile
+    assert "evals/" not in ignored
+    assert "evals/results/" in ignored
