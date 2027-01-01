@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     smart_model: str = Field(DEFAULT_SMART_MODEL, validation_alias="TRIPMATE_SMART_MODEL")
     llm_timeout_s: float = Field(90.0, gt=0, le=600)
     llm_max_retries: int = Field(3, ge=0, le=8)
+    # Plan A: the worker and the eval job reach Claude through the private
+    # LiteLLM gateway (aliases "fast"/"smart", a virtual key per consumer).
+    # Not GATEWAY_URL: that is Plan B's AgentCore gateway for the tools.
+    llm_backend: Literal["bedrock", "gateway"] = "bedrock"
+    llm_gateway_url: str = ""
+    llm_gateway_key: SecretStr | None = None
 
     # ---- Guardrails ----
     bedrock_guardrail_id: str = ""
@@ -109,6 +115,11 @@ class Settings(BaseSettings):
             problems.append("RUN_STORE=dynamodb needs RUNS_TABLE.")
         if self.executor == "sqs" and not self.sqs_queue_url:
             problems.append("EXECUTOR=sqs needs SQS_QUEUE_URL.")
+        if self.llm_backend == "gateway":
+            if not self.llm_gateway_url.startswith(("http://", "https://")):
+                problems.append("LLM_BACKEND=gateway needs LLM_GATEWAY_URL starting with http:// or https://.")
+            if self.llm_gateway_key is None or not self.llm_gateway_key.get_secret_value():
+                problems.append("LLM_BACKEND=gateway needs LLM_GATEWAY_KEY (this consumer's virtual key).")
         if self.tools_backend == "gateway" and not self.gateway_url.startswith("https://"):
             problems.append("TOOLS_BACKEND=gateway needs GATEWAY_URL starting with https://.")
         if self.auth_mode == "cognito" and not (self.cognito_user_pool_id and self.cognito_client_id):

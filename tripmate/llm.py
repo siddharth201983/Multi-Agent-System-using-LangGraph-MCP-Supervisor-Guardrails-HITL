@@ -8,8 +8,11 @@ so that:
 * a throttled or overloaded model can fall back to a second model,
 * tests and the eval dry-run can swap in a fake with the same methods.
 
-The client is async (``AsyncAnthropicBedrock``): while one call waits for
-Bedrock, the event loop runs the other agents' calls.
+Two clients share that interface. ``BedrockLLM`` calls Bedrock directly
+(local runs, Plan B). ``GatewayLLM`` calls the private LiteLLM gateway in
+Plan A, which holds model access, the fast/smart aliases, the fallback and the
+budgets. ``make_llm()`` picks one from ``LLM_BACKEND``. Both are async: while
+one call waits, the event loop runs the other agents' calls.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from tripmate.settings import get_settings
+from tripmate.settings import Settings, get_settings
 
 log = logging.getLogger("tripmate.llm")
 
@@ -287,6 +290,147 @@ class BedrockLLM:
         return dataclasses.replace(result, tool_input=tool_input)
 
 
+class GatewayLLM:
+    """Calls Claude through the LiteLLM gateway, in the Anthropic Messages format.
+
+    The gateway owns routing and fallback, so this client never falls back on
+    its own, and it keeps SDK retries to one (the gateway retries too). Which
+    model answered comes from the gateway's headers: on a fallback the body's
+    ``model`` field echoes the upstream reply, so it is not trusted.
+    The gateway's error text can include a masked key tail, so errors are
+    mapped to our own messages and the gateway's text is never passed on.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "",
+        api_key: str = "",
+        client: Any = None,
+        tracker: UsageTracker | None = None,
+        timeout_s: float | None = None,
+    ) -> None:
+        self._base_url = base_url
+        self._api_key = api_key
+        self._client = client
+        self._timeout_s = timeout_s if timeout_s is not None else get_settings().llm_timeout_s
+        self.tracker = tracker or UsageTracker()
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from anthropic import AsyncAnthropic
+
+            self._client = AsyncAnthropic(
+                base_url=self._base_url, api_key=self._api_key, max_retries=1, timeout=self._timeout_s
+            )
+        return self._client
+
+    async def _create(self, model: str, **kwargs: Any) -> tuple[Any, Any, float]:
+        import anthropic
+
+        start = time.perf_counter()
+        try:
+            raw = await self._get_client().messages.with_raw_response.create(model=model, **kwargs)
+            response = await raw.parse()
+        except anthropic.APIStatusError as exc:
+            raise _gateway_error(model, exc) from None
+        except (anthropic.APITimeoutError, anthropic.APIConnectionError) as exc:
+            raise LLMUnavailable(f"{model}: the LLM gateway did not answer ({type(exc).__name__}).") from None
+        return response, raw.headers, time.perf_counter() - start
+
+    def _result(self, response: Any, headers: Any, requested: str, latency_s: float) -> LLMResult:
+        group = headers.get("x-litellm-model-group") or requested
+        name = headers.get("x-litellm-model-name") or ""
+        actual = name.removeprefix("bedrock/") or group
+        fallback_from = (
+            requested if group != requested or _to_int(headers.get("x-litellm-attempted-fallbacks")) > 0 else None
+        )
+        if fallback_from:
+            log.warning("model_fallback", extra={"from_model": requested, "to_model": actual, "via": "gateway"})
+        text = "".join(block.text for block in response.content if getattr(block, "type", "") == "text").strip()
+        result = LLMResult(
+            text=text,
+            model=actual,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+            latency_s=latency_s,
+            stop_reason=response.stop_reason,
+            fallback_from=fallback_from,
+        )
+        self.tracker.record(result)
+        if response.stop_reason == "refusal":
+            raise LLMRefusal(f"{actual} declined the request")
+        return result
+
+    async def complete(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        model: str | None = None,
+        max_tokens: int = 1024,
+        fallback_model: str | None = None,  # ignored: the gateway's router owns fallback
+    ) -> LLMResult:
+        model = model or smart_model()
+        response, headers, latency = await self._create(
+            model, max_tokens=max_tokens, system=system, messages=[{"role": "user", "content": prompt}]
+        )
+        return self._result(response, headers, model, latency)
+
+    async def complete_tool(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        tool: dict[str, Any],
+        model: str | None = None,
+        max_tokens: int = 1024,
+    ) -> LLMResult:
+        model = model or fast_model()
+        response, headers, latency = await self._create(
+            model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": prompt}],
+            tools=[tool],
+            tool_choice={"type": "tool", "name": tool["name"]},
+        )
+        tool_input = next(
+            (
+                block.input
+                for block in response.content
+                if getattr(block, "type", "") == "tool_use" and getattr(block, "name", "") == tool["name"]
+            ),
+            None,
+        )
+        result = self._result(response, headers, model, latency)
+        if not isinstance(tool_input, dict):
+            raise LLMError(f"{result.model} did not call the {tool['name']} tool")
+        return dataclasses.replace(result, tool_input=tool_input)
+
+
+def _to_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _gateway_error(model: str, exc: Any) -> LLMError:
+    """Our own message for a gateway error; the gateway's text is never reused."""
+    body = exc.body if isinstance(exc.body, dict) else {}
+    error = body.get("error")
+    kind = error.get("litellm_error_type", "") if isinstance(error, dict) else ""
+    status = exc.status_code
+    if kind == "budget_exceeded":
+        return LLMError("LLM budget exhausted for this consumer; the gateway refused the call.")
+    if status in (401, 403):
+        return LLMError(f"LLM gateway rejected the key (HTTP {status}).")
+    if status == 429 or status >= 500:
+        return LLMUnavailable(f"{model} is unavailable through the LLM gateway (HTTP {status}).")
+    return LLMError(f"{model} call failed through the LLM gateway (HTTP {status}).")
+
+
 def parse_json_object(text: str) -> dict[str, Any]:
     """Return the JSON object in a model reply, tolerating text around it."""
     start = text.find("{")
@@ -303,11 +447,22 @@ _llm: SupportsComplete | None = None
 _llm_lock = threading.Lock()
 
 
+def make_llm(settings: Settings | None = None) -> SupportsComplete:
+    """The model client ``LLM_BACKEND`` asks for: Bedrock directly, or the LLM gateway."""
+    settings = settings or get_settings()
+    if settings.llm_backend == "gateway":
+        key = settings.llm_gateway_key.get_secret_value() if settings.llm_gateway_key else ""
+        return GatewayLLM(base_url=settings.llm_gateway_url, api_key=key, timeout_s=settings.llm_timeout_s)
+    return BedrockLLM(
+        region=settings.aws_region, timeout_s=settings.llm_timeout_s, max_retries=settings.llm_max_retries
+    )
+
+
 def get_llm() -> SupportsComplete:
     global _llm
     with _llm_lock:
         if _llm is None:
-            _llm = BedrockLLM()
+            _llm = make_llm()
         return _llm
 
 
