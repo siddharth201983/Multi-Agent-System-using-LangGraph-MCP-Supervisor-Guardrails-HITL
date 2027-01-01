@@ -69,3 +69,24 @@ def test_budget_spent_mid_run_fails_the_run_instead_of_completing_with_stand_ins
     assert run.status == "failed"
     assert "budget exhausted" in run.error
     assert not any(c["system"] == graph.FINAL_SYSTEM for c in fake.calls)
+
+
+def test_access_failure_log_event_matches_the_alarm_filter(caplog):
+    """deploy/ecs/monitoring.tf counts this exact JSON msg; the log line and the filter must agree."""
+    import json
+    import logging
+    from pathlib import Path
+
+    from tripmate.execution import LLM_ACCESS_FAILURE_EVENT
+    from tripmate.logs import JsonFormatter
+
+    caplog.set_level(logging.ERROR, logger="tripmate")
+
+    def responder(system, prompt, model):
+        return LLMKeyRejected("LLM gateway rejected the key (HTTP 401).")
+
+    _run_job(responder)
+    record = next(r for r in caplog.records if r.getMessage() == LLM_ACCESS_FAILURE_EVENT)
+    assert json.loads(JsonFormatter().format(record))["msg"] == LLM_ACCESS_FAILURE_EVENT
+    monitoring = (Path(__file__).resolve().parents[1] / "deploy" / "ecs" / "monitoring.tf").read_text()
+    assert f'{{ $.msg = \\"{LLM_ACCESS_FAILURE_EVENT}\\" }}' in monitoring

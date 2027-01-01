@@ -1,5 +1,7 @@
 # Roles, each with only what it uses:
-#   execution  ECS itself: pull the images, write logs, read the secrets
+#   execution  ECS itself for the API and worker: pull the image, write logs, read their secrets
+#   gateway_execution / oneoff_execution  the same for the gateway and the one-off tasks, each
+#              reading only the secrets its containers use
 #   api        the API tasks: put jobs on the queue (no Bedrock, no tools)
 #   worker     the worker tasks: the guardrail, take jobs off the queue
 #   gateway    the LLM gateway: the ONLY role that may invoke models
@@ -143,4 +145,62 @@ resource "aws_iam_role_policy" "evals" {
   name   = "tripmate-evals"
   role   = aws_iam_role.evals.id
   policy = data.aws_iam_policy_document.evals.json
+}
+
+# ---------------- execution roles for the gateway and the one-off tasks ----------------
+# ECS reads secrets with the execution role, so each gets its own role with only
+# the secrets its containers use.
+resource "aws_iam_role" "gateway_execution" {
+  name               = "${local.name}-gateway-execution"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
+}
+
+resource "aws_iam_role_policy_attachment" "gateway_execution" {
+  role       = aws_iam_role.gateway_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+data "aws_iam_policy_document" "gateway_execution_secrets" {
+  statement {
+    sid     = "InjectSecrets"
+    actions = ["secretsmanager:GetSecretValue"]
+    resources = [
+      aws_db_instance.main.master_user_secret[0].secret_arn, # for db-init only
+      aws_secretsmanager_secret.gateway_keys.arn,
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "gateway_execution_secrets" {
+  name   = "tripmate-gateway-secrets"
+  role   = aws_iam_role.gateway_execution.id
+  policy = data.aws_iam_policy_document.gateway_execution_secrets.json
+}
+
+# The gateway admin and the eval job: never the database master secret.
+resource "aws_iam_role" "oneoff_execution" {
+  name               = "${local.name}-oneoff-execution"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
+}
+
+resource "aws_iam_role_policy_attachment" "oneoff_execution" {
+  role       = aws_iam_role.oneoff_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+data "aws_iam_policy_document" "oneoff_execution_secrets" {
+  statement {
+    sid     = "InjectSecrets"
+    actions = ["secretsmanager:GetSecretValue"]
+    resources = [
+      aws_secretsmanager_secret.gateway_keys.arn,
+      aws_secretsmanager_secret.tool_keys.arn, # the eval job's end-to-end suite calls the tools
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "oneoff_execution_secrets" {
+  name   = "tripmate-oneoff-secrets"
+  role   = aws_iam_role.oneoff_execution.id
+  policy = data.aws_iam_policy_document.oneoff_execution_secrets.json
 }

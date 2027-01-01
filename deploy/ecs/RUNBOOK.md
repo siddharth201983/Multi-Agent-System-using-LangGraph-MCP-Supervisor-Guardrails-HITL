@@ -94,7 +94,7 @@ terraform plan -out=tripmate.plan
 
 Review before applying:
 
-- 92 to add at test size (94 with `alarm_email` set, 2 more with `ha = true`;
+- 100 to add at test size (102 with `alarm_email` set, 2 more with `ha = true`;
   step 3 already made 3), **0 to change, 0 to destroy**.
 - `aws_db_instance.main`: `multi_az = false`, `db.t4g.micro`, no password
   anywhere (RDS manages it in Secrets Manager).
@@ -105,7 +105,9 @@ Review before applying:
   `aws_iam_role_policy.gateway` has it.
 - `aws_secretsmanager_secret_version.gateway_keys`: the value shows as write-only.
 - `aws_ecs_task_definition.gateway`: two containers, `db-init` (master
-  database user) and `gateway` (`DB_USER` is `litellm`).
+  database user) and `gateway` (`DB_USER` is `litellm`), and its own execution
+  role; only `aws_iam_role_policy.gateway_execution_secrets` names the master
+  database secret besides the shared one.
 
 ```bash
 terraform apply tripmate.plan
@@ -143,7 +145,8 @@ aws logs tail "$(terraform output -raw gateway_admin_log_group)" --since 15m
 ```
 
 Exit code `0`, and the log says `tripmate-worker: created` and
-`tripmate-evals: created`. Until this has run, the worker's model calls get
+`tripmate-evals: created`. Each key may call only `/v1/messages` (no other
+LiteLLM route, no Bedrock pass-through). Until this has run, the worker's model calls get
 "LLM gateway rejected the key".
 
 ## 6. Create a test user (no public sign-up)
@@ -300,6 +303,7 @@ failing. The worker drains for up to 120 seconds on the way out.
 | Tasks start and stop again | Read the log: `Invalid TripMate settings` names the bad setting; `exec format error` means the image wasn't built for `linux/arm64`. |
 | CloudFront returns 502 or 504 | The API task isn't healthy yet (check step 7), or the VPC origin is still deploying (up to about 10 minutes after create). |
 | The gateway service never becomes stable | Read the gateway log group: the `db-init` stream must end with `role litellm and schema litellm are ready`. "the database refused or failed" there means the master secret or TLS; a `gateway` stream that stops at the migrations means the role. |
+| The `llm-access-denied` alarm fires | A run failed because the gateway refused the worker: one of the next two rows. |
 | A plan fails with "LLM gateway rejected the key (HTTP 401)" | The gateway doesn't know the worker's key: the bootstrap task hasn't run since the keys were (re)written (step 5), or the worker started before it (force a new worker deployment). |
 | A plan fails with "LLM budget exhausted for this consumer" | That consumer's daily budget is spent (`spend` shows it). Raise `worker_budget_usd` and run the bootstrap again, or wait for the daily reset. |
 | Plans stay "Working..." for minutes | The worker isn't taking jobs: check its log, and whether a message reached the dead-letter queue (the `dead-letters` alarm). |

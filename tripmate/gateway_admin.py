@@ -47,6 +47,9 @@ if TYPE_CHECKING:
     from tripmate.llm import SupportsComplete
 
 MODELS = ["fast", "smart"]
+# A consumer key may call the Anthropic Messages route and nothing else: no other
+# LiteLLM API, no Bedrock pass-through (checked against LiteLLM 1.110.4: 403).
+ALLOWED_ROUTES = ["/v1/messages"]
 BUDGET_DURATION = "1d"
 MIN_KEY_LENGTH = 16  # LiteLLM refuses shorter virtual keys
 
@@ -99,6 +102,7 @@ def _key_body(consumer: Consumer) -> dict[str, Any]:
         "tpm_limit": consumer.tpm_limit,
         "rpm_limit": consumer.rpm_limit,
         "models": MODELS,
+        "allowed_routes": ALLOWED_ROUTES,
     }
 
 
@@ -182,7 +186,14 @@ async def budget_check(
     alias = f"budget-check-{secrets.token_hex(4)}"
     key = f"sk-{secrets.token_hex(20)}"
     created = await client.post(
-        "/key/generate", json={"key": key, "key_alias": alias, "max_budget": 0.0000001, "models": MODELS}
+        "/key/generate",
+        json={
+            "key": key,
+            "key_alias": alias,
+            "max_budget": 0.0000001,
+            "models": MODELS,
+            "allowed_routes": ALLOWED_ROUTES,
+        },
     )
     if created.status_code != 200:
         raise GatewayAdminError(f"budget check: creating the throwaway key failed (HTTP {created.status_code}).")

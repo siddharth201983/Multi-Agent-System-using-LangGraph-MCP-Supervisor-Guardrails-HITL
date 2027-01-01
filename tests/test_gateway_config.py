@@ -102,3 +102,48 @@ def test_cloud_map_service_can_be_destroyed_while_ecs_deregisters():
 
     block = re.search(r'resource "aws_service_discovery_service" "litellm" \{(.*?)\n\}', _gateway_tf(), re.S).group(1)
     assert re.search(r"force_destroy\s*=\s*true", block)
+
+
+def test_smart_then_fast_fits_inside_the_apps_timeout():
+    """A timed-out Sonnet attempt isn't retried: Sonnet then Haiku must finish before the app gives up."""
+    import re
+
+    router = _config()["router_settings"]
+    assert router["retry_policy"]["TimeoutErrorRetries"] == 0
+    app_timeout = int(re.search(r'"LLM_TIMEOUT_S", value = "(\d+)"', _gateway_tf()).group(1))
+    assert 2 * router["timeout"] < app_timeout
+
+
+def _block(text, kind, name):
+    import re
+
+    return re.search(rf'{kind} "{name.split(".")[0]}" "{name.split(".")[1]}" \{{(.*?)\n\}}', text, re.S).group(1)
+
+
+def test_gateway_and_one_off_tasks_use_their_own_execution_roles():
+    import re
+
+    tf = _gateway_tf()
+    assert re.search(
+        r"execution_role_arn\s*=\s*aws_iam_role\.gateway_execution\.arn",
+        _block(tf, "resource", "aws_ecs_task_definition.gateway"),
+    )
+    for name in ("gateway_admin", "evals"):
+        assert re.search(
+            r"execution_role_arn\s*=\s*aws_iam_role\.oneoff_execution\.arn",
+            _block(tf, "resource", f"aws_ecs_task_definition.{name}"),
+        )
+
+
+def test_one_off_tasks_cannot_read_the_database_master_secret():
+    iam = (GATEWAY.parent / "iam.tf").read_text()
+    doc = _block(iam, "data", "aws_iam_policy_document.oneoff_execution_secrets")
+    assert "master_user_secret" not in doc and "gateway_keys" in doc
+
+
+def test_a_rejected_key_or_spent_budget_raises_an_alarm():
+    monitoring = (GATEWAY.parent / "monitoring.tf").read_text()
+    metric_filter = _block(monitoring, "resource", "aws_cloudwatch_log_metric_filter.llm_access_denied")
+    assert "aws_cloudwatch_log_group.worker.name" in metric_filter
+    alarm = _block(monitoring, "resource", "aws_cloudwatch_metric_alarm.llm_access_denied")
+    assert "LLMAccessDenied" in alarm and "local.alarm_actions" in alarm

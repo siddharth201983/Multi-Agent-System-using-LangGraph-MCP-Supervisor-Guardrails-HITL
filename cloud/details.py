@@ -161,9 +161,9 @@ DETAILS = {
     "i_exec_role": {"t": "ECS task execution role", "w": "Used by ECS itself (not the app) to pull the images and read exactly three secrets at task start.",
                     "st": PLAN_A, "c": "deploy/ecs/iam.tf · aws_iam_role.execution",
                     "x": ["Kept separate from the task roles, so the app can't read every secret."]},
-    "cloudwatch": {"t": "CloudWatch", "w": "JSON logs from every component, with the run ID on every line and credentials redacted; Plan A's two alarms; Plan B's AgentCore traces.",
+    "cloudwatch": {"t": "CloudWatch", "w": "JSON logs from every component, with the run ID on every line and credentials redacted; Plan A's three alarms; Plan B's AgentCore traces.",
                    "st": BOTH,
-                   "f": ["Plan A alarms: more than five API errors in 5 minutes, and any dead-lettered job.",
+                   "f": ["Plan A alarms: more than five API errors in 5 minutes, any dead-lettered job, and any run the LLM gateway refused.",
                          "Log retention is 3 days in these test stacks."],
                    "x": ["A metric per guardrail category would show an attack, or a prompt change that starts blocking real users."]},
     "ecr": {"t": "Amazon ECR", "w": "The registry for the app image and, in Plan A, the LLM gateway image. Tags are immutable, so a tag always means the same image and a rollback is exact.",
@@ -292,7 +292,7 @@ DETAILS = {
                   "x": ["A variable already set in the shell wins over [[.env]] (for example [[AWS_PROFILE]])."]},
 
     # ------------------------------------------------------------------ quality nodes
-    "q_pytest": {"t": "pytest: 233 tests", "w": "The graph (parallel branches, critic, fallback, degrade, resume), guardrails, routing, runs and quotas, auth, the API, the three entry points, the tool layer, the UI's CSP rules and the LLM gateway (client, key admin, database role, image config).",
+    "q_pytest": {"t": "pytest: 241 tests", "w": "The graph (parallel branches, critic, fallback, degrade, resume), guardrails, routing, runs and quotas, auth, the API, the three entry points, the tool layer, the UI's CSP rules and the LLM gateway (client, key admin, database role, image config).",
                  "st": BUILT, "c": "tests/ · tripmate/testing.py",
                  "f": ["Fake model and fake tools: no AWS, no keys.",
                        "Four tests run against a real Postgres when [[TRIPMATE_TEST_PG]] is set (CI starts one)."]},

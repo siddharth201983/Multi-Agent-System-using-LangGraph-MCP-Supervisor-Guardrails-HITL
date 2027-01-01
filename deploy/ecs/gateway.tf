@@ -130,7 +130,7 @@ resource "aws_ecs_task_definition" "gateway" {
   network_mode             = "awsvpc"
   cpu                      = 512
   memory                   = 1024
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = aws_iam_role.gateway_execution.arn
   task_role_arn            = aws_iam_role.gateway.arn
 
   runtime_platform {
@@ -216,7 +216,7 @@ resource "aws_ecs_service" "gateway" {
     registry_arn = aws_service_discovery_service.litellm.arn
   }
 
-  depends_on = [aws_iam_role_policy.gateway, aws_secretsmanager_secret_version.gateway_keys]
+  depends_on = [aws_iam_role_policy.gateway, aws_iam_role_policy.gateway_execution_secrets, aws_secretsmanager_secret_version.gateway_keys]
 }
 
 # ---------------- one-off tasks (run with `aws ecs run-task`, see RUNBOOK.md) ----------------
@@ -227,7 +227,7 @@ resource "aws_ecs_task_definition" "gateway_admin" {
   network_mode             = "awsvpc"
   cpu                      = 256
   memory                   = 512
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = aws_iam_role.oneoff_execution.arn
 
   runtime_platform {
     operating_system_family = "LINUX"
@@ -271,7 +271,7 @@ resource "aws_ecs_task_definition" "evals" {
   network_mode             = "awsvpc"
   cpu                      = 1024
   memory                   = 2048
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = aws_iam_role.oneoff_execution.arn
   task_role_arn            = aws_iam_role.evals.arn
 
   runtime_platform {

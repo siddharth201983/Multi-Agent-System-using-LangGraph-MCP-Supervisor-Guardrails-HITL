@@ -63,6 +63,7 @@ def test_bootstrap_creates_keys():
     assert (worker["max_budget"], worker["budget_duration"]) == (5.0, "1d")
     assert (worker["tpm_limit"], worker["rpm_limit"]) == (200_000, 60)
     assert worker["models"] == ["fast", "smart"]
+    assert worker["allowed_routes"] == ["/v1/messages"]  # no other LiteLLM route, not even Bedrock pass-through
     assert calls[1][1]["max_budget"] == 3.0
 
 
@@ -208,6 +209,7 @@ def test_budget_check_passes_when_the_gateway_refuses():
         if request.url.path == "/key/generate":
             body = json.loads(request.content)
             assert body["max_budget"] < 0.001 and body["key_alias"].startswith("budget-check-")
+            assert body["allowed_routes"] == ["/v1/messages"]
             return httpx.Response(200, json={"key_alias": body["key_alias"]})
         assert request.url.path == "/key/delete"
         return httpx.Response(200, json={"deleted_keys": ["x"]})

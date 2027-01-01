@@ -348,7 +348,7 @@
 <title>cloudwatch</title>
 <image xlink:href="/opt/Claude/claude-memory/study/Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL/.venv/lib/python3.12/site-packages/resources/aws/management/cloudwatch-logs.png" width="100.8px" height="100.8px" preserveAspectRatio="xMinYMin meet" x="1866.58" y="-2164.15"/>
 <text xml:space="preserve" text-anchor="middle" x="1916.98" y="-2045.05" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#2d3436">CloudWatch</text>
-<text xml:space="preserve" text-anchor="middle" x="1916.98" y="-2032.3" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#2d3436">JSON logs · 2 alarms</text>
+<text xml:space="preserve" text-anchor="middle" x="1916.98" y="-2032.3" font-family="Helvetica,sans-Serif" font-size="12.00" fill="#2d3436">JSON logs · 3 alarms</text>
 </g>
 <!-- a_worker&#45;&gt;cloudwatch -->
 <g id="edge32" class="edge">

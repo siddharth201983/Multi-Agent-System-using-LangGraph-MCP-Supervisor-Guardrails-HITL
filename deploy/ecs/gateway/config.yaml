@@ -17,6 +17,11 @@ router_settings:
   fallbacks: [{"smart": ["fast"]}]
   num_retries: 1
   timeout: 80
+  # A timed-out attempt is not retried, so a slow Sonnet call goes to the Haiku
+  # fallback at once: 80 s + 80 s stays inside the worker's 180 s LLM timeout,
+  # and the app never gives up (and resends) while the gateway is still working.
+  retry_policy:
+    TimeoutErrorRetries: 0
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

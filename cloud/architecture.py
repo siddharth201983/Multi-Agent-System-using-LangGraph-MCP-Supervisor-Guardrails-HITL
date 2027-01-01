@@ -153,7 +153,7 @@ with diagram(f, ranksep="0.9", nodesep="0.5"):
         sqs = SQS("SQS jobs queue\n+ dead-letter queue", nodeid="a_sqs")
         secrets = SecretsManager("Secrets Manager\ntool keys · gateway keys\nDB password", nodeid="secrets")
         role = IAMRole("Task roles\napi: queue only · worker: guardrail\ngateway: InvokeModel", nodeid="task_role")
-        logs = CloudwatchLogs("CloudWatch\nJSON logs · 2 alarms", nodeid="cloudwatch")
+        logs = CloudwatchLogs("CloudWatch\nJSON logs · 3 alarms", nodeid="cloudwatch")
         ecr = ECR("ECR\nimmutable image tags", nodeid="ecr")
         with Cluster("Amazon Bedrock  (in use today)"):
             haiku = Bedrock("Claude Haiku 4.5\nalias: fast", nodeid="haiku")
@@ -567,7 +567,7 @@ q_ci = f.step("CI on every pull request")
 q_ship = f.step("Build and ship with the runbooks")
 with diagram(f, ranksep="1.1"):
     q_dev = User("Developer", nodeid="q_developer")
-    pytest_n = Python("pytest · 233 tests\nfake model + tools · real Postgres", nodeid="q_pytest")
+    pytest_n = Python("pytest · 241 tests\nfake model + tools · real Postgres", nodeid="q_pytest")
     evals = Python("run_evals.py\nguardrail 27 · routing 12 · e2e 4", nodeid="q_evals")
     with Cluster("Amazon Bedrock"):
         q_haiku = Bedrock("Claude Haiku 4.5\nthe app's calls", nodeid="haiku")

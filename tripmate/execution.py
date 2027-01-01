@@ -77,6 +77,11 @@ class GraphRunner:
         return final.values, interrupt_payload(final.interrupts)
 
 
+# The log event for a run the gateway refused (unknown key, spent budget). Plan A's
+# CloudWatch alarm counts exactly this JSON msg (deploy/ecs/monitoring.tf).
+LLM_ACCESS_FAILURE_EVENT = "run_failed_llm_access"
+
+
 def final_status(values: dict[str, Any], pending: dict[str, Any] | None) -> str:
     if pending:
         return "awaiting_approval"
@@ -128,7 +133,7 @@ async def execute_job(job: Job, store: RunStore, runner: GraphRunner) -> None:
         except LLMAccessDenied as exc:
             # The gateway refused this consumer (unknown key, spent budget): say so
             # on the run. The message is ours and carries no secret.
-            log.error("run_failed_llm_access", extra={"error": type(exc).__name__, "job": job.kind})
+            log.error(LLM_ACCESS_FAILURE_EVENT, extra={"error": type(exc).__name__, "job": job.kind})
             await store.update(job.run_id, status="failed", error=str(exc), updated_at=time.time())
         except Exception as exc:
             reference = uuid.uuid4().hex[:8]

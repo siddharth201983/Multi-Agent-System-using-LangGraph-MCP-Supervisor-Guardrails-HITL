@@ -48,7 +48,7 @@ INTROS = {
                  "the final answer is checked on the way out, and the browser cleans it again before showing it.",
     "identity": "Who each person and piece is, where the keys live, and what each one may see. The local IAM "
                 "user is in use today; the roles, Cognito and the secrets are in the Terraform for both plans.",
-    "quality": "How a change is proven before it ships: 233 offline tests (six of them against a real "
+    "quality": "How a change is proven before it ships: 241 offline tests (six of them against a real "
                "Postgres when one is available), live evals against Bedrock with accuracy, latency and cost, "
                "a gate that turns the numbers into pass or fail, and CI on every pull request.",
 }
@@ -167,7 +167,8 @@ STEPS = {
             "Locally the Bedrock permissions sit on the IAM user [[tripmate-bedrock]]."),
         "Logs, alarms and how new code gets there": S(
             ["Every service writes one JSON object per log line to CloudWatch, with the run ID on every line and "
-             "credentials redacted. Two alarms: API errors, and anything in the dead-letter queue.",
+             "credentials redacted. Three alarms: API errors, anything in the dead-letter queue, and a run the "
+             "LLM gateway refused (unknown key, spent budget).",
              "CI checks every pull request; the images are built for ARM64 and pushed to ECR with new, immutable "
              "tags, and [[terraform apply -var image_tag=v2]] rolls them out."],
             "ECS starts new tasks before stopping old ones, and the circuit breaker rolls back a version that "
@@ -420,7 +421,7 @@ STEPS = {
     # ------------------------------------------------------------------ quality
     "quality": {
         "Offline tests on every change": S(
-            ["233 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
+            ["241 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
              "the API, the three entry points, the UI's CSP rules, and the LLM gateway (client, key admin, "
              "image config).",
              "The Postgres store and checkpointer tests run against a real database when [[TRIPMATE_TEST_PG]] "

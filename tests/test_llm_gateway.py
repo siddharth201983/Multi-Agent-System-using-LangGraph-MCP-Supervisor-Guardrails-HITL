@@ -175,3 +175,31 @@ def test_gateway_mode_skips_in_app_fallback():
 def test_settings_gateway_requires_url_and_key(overrides, message):
     with pytest.raises(ValueError, match=message):
         Settings(_env_file=None, **overrides)
+
+
+def test_make_llm_builds_the_gateway_client_with_one_retry_and_the_apps_timeout():
+    settings = Settings(
+        _env_file=None,
+        llm_backend="gateway",
+        llm_gateway_url="http://litellm.tripmate.local:4000",
+        llm_gateway_key=KEY,
+        llm_timeout_s=180,
+    )
+    client = make_llm(settings)._get_client()
+    assert client.max_retries == 1  # the gateway retries too: one SDK retry at most
+    assert client.timeout == 180
+    assert str(client.base_url).rstrip("/") == "http://litellm.tripmate.local:4000"
+
+
+def test_fallback_reported_from_the_model_group_alone():
+    def handler(request):
+        return _reply([{"type": "text", "text": "draft"}], group="fast", name=HAIKU, fallbacks="0")
+
+    assert asyncio.run(_gateway(handler).complete("s", "p", model="smart")).fallback_from == "smart"
+
+
+def test_fallback_reported_from_the_attempt_count_alone():
+    def handler(request):
+        return _reply([{"type": "text", "text": "draft"}], group="smart", name=SONNET, fallbacks="1")
+
+    assert asyncio.run(_gateway(handler).complete("s", "p", model="smart")).fallback_from == "smart"
