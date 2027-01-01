@@ -1,6 +1,6 @@
 # Design: an LLM gateway in front of Bedrock (Plan A)
 
-Date: 2027-01-01. Status: **proposed, waiting for approval.** Nothing here is built yet.
+Date: 2027-01-01. Status: **approved 2027-01-01; not built yet.** Plan: `docs/design/2027-01-01-llm-gateway-plan.md`.
 
 Names used everywhere in this repo: **Plan A** is the ECS Fargate deployment (`deploy/ecs`),
 **Plan B** is the Bedrock AgentCore deployment (`deploy/agentcore`). This design changes Plan A
