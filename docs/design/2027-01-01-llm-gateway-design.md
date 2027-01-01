@@ -1,6 +1,6 @@
 # Design: an LLM gateway in front of Bedrock (Plan A)
 
-Date: 2027-01-01. Status: **approved 2027-01-01; not built yet.** Plan: `docs/design/2027-01-01-llm-gateway-plan.md`.
+Date: 2027-01-01. Status: **built 2027-01-01: code, tests and Terraform (`deploy/ecs`), not deployed yet.** Plan: `docs/design/2027-01-01-llm-gateway-plan.md`. Two changes from this design came out of a security review during the build; they are marked "Changed in the build".
 
 Names used everywhere in this repo: **Plan A** is the ECS Fargate deployment (`deploy/ecs`),
 **Plan B** is the Bedrock AgentCore deployment (`deploy/agentcore`). This design changes Plan A
@@ -102,8 +102,14 @@ eval job (one-off ECS task) ──virtual key──┘        │
    mode without a URL and a key.
 5. **IAM.** The gateway task role gets `bedrock:InvokeModel` on the two profiles and their models.
    The app role loses it and keeps `bedrock:ApplyGuardrail`.
-6. **Database.** Same RDS instance, separate schema `litellm`, credentials from the RDS-managed
-   secret.
+6. **Database.** Same RDS instance, separate schema `litellm`. *Changed in the build:* LiteLLM
+   connects as its own role, `litellm`, which can create tables in schema `litellm` and cannot read
+   the app's tables. An init container in the gateway's task (`db-init`, on the app image) creates
+   or refreshes that role with the master credentials, under a Postgres advisory lock so two tasks
+   can start together; the gateway container never receives the master credentials. The schema
+   belongs to the master user and the role gets `USAGE` and `CREATE` on it, because on RDS the
+   master user is not a superuser. The connection uses TLS (`sslmode=require`): RDS PostgreSQL 15+
+   refuses plain connections.
 7. **Evals.** `evals/` is added to the Plan A image. The eval job is a one-off Fargate task (the
    worker task definition with a command override) that uses the evals key, so its budget is
    separate from the worker's.
@@ -126,8 +132,9 @@ endpoint. There are two ways in, and they are kept apart on purpose:
    internal ALB → API tasks. The ALB has no public address; its security group admits only
    CloudFront's origin-facing address range.
 2. **Service-to-service (east-west).** Worker → gateway. The worker resolves a private Cloud Map
-   DNS name (`litellm.<namespace>`, port 4000) straight to the gateway tasks. The gateway's
-   security group admits only the app security group.
+   DNS name (`litellm.<namespace>`, port 4000) straight to the gateway tasks. *Changed in the
+   build:* the gateway's security group admits only a `worker` security group (the worker, the eval
+   job and the gateway admin task), not the `app` group the internet-facing API tasks use.
 
 Why the gateway is not behind the ALB: the ALB is CloudFront's origin, the door for the public.
 Anything routed through it is one CloudFront setting away from being reachable from the
@@ -138,10 +145,11 @@ a hop they don't need.
 | Security group | Accepts | From |
 |---|---|---|
 | `alb` | 80 | CloudFront origin-facing prefix list only |
-| `app` (API, worker, eval job) | 8000 | `alb` |
-| `gateway` (new) | 4000 | `app` only |
-| `db` | 5432 | `app`, `gateway` |
-| `endpoints` (Bedrock) | 443 | `app` (ApplyGuardrail), `gateway` (InvokeModel) |
+| `app` (API tasks) | 8000 | `alb` |
+| `worker` (worker, eval job, gateway admin) | none | (outbound only) |
+| `gateway` | 4000 | `worker` only |
+| `db` | 5432 | `app`, `worker`, `gateway` |
+| `endpoints` (Bedrock) | 443 | `worker` (ApplyGuardrail), `gateway` (InvokeModel) |
 
 Outbound: the gateway reaches Bedrock through the interface endpoint and Postgres directly; the
 worker reaches the tool APIs (Tavily, AviationStack, OpenWeatherMap) through the NAT gateway.
@@ -211,9 +219,21 @@ endpoint and fake credentials.
 - Budget numbers. Proposal for the test stack: worker USD 5 a day and 200k TPM; evals USD 3 a day
   and 100k TPM.
 
+## Known limits (accepted for v1)
+
+- **No TLS on the worker → gateway hop.** It stays inside the VPC, behind a security-group
+  allowlist and per-consumer keys, but prompts and virtual keys cross it unencrypted. Real TLS
+  needs a private CA: ECS Service Connect with TLS, or an internal NLB with a certificate.
+- **Budgets can be overshot by one call:** the check runs before a call, against the spend so far.
+- **Spend is about a minute behind** in Postgres (`spend`); the live figure is in a response header.
+- **TPM limits are per gateway task** (no Redis): with `ha = true` each of the two tasks counts on
+  its own. Spend budgets are shared correctly.
+- **The keys change only when `gateway_keys_version` is bumped;** then the bootstrap task must run
+  again. It replaces each consumer's old key.
+
 ## What the CV may say, and when
 
 Only after it is deployed and tested, and in these words or narrower: *"Self-hosted LLM gateway
 (LiteLLM on ECS Fargate, private) in front of Amazon Bedrock: per-consumer virtual keys with USD
 budgets and TPM limits, Sonnet→Haiku fallback in the gateway, spend tracking per key; app roles
-lost direct model access."*
+lost direct model access, and the gateway runs on its own least-privilege database role."*

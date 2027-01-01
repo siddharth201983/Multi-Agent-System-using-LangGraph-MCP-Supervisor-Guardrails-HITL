@@ -5,8 +5,14 @@ ALB reached through a CloudFront VPC origin, an API service and a worker
 service on Fargate (ARM64), SQS between them, RDS PostgreSQL for checkpoints
 and runs, a NAT gateway for the tool APIs, and a VPC endpoint for Bedrock.
 
+The worker reaches Claude through a **private LLM gateway** (LiteLLM, its own
+ECS service, found by a Cloud Map name): the only component allowed to invoke
+models, with a virtual key, a USD budget and a TPM limit per consumer
+([design](../../docs/design/2027-01-01-llm-gateway-design.md)). Rehearse it
+locally first if you like: README, "Local rehearsal of the LLM gateway".
+
 Deploy, test, then **destroy as soon as you're done**: unlike Plan B, this one
-costs money every hour it exists (about USD 0.18/hour at test size).
+costs money every hour it exists (about USD 0.20/hour at test size).
 
 Size switch: `ha = false` (default, test size: one NAT, single-AZ RDS, one
 task per service) or `ha = true` (a NAT per AZ, Multi-AZ RDS, two tasks per
@@ -52,15 +58,16 @@ name (the original tutorial's `.env` used `AVIATIONSTACK_API_KEY`) and strips
 quotes and carriage returns. Don't go on with a `MISSING` key: Terraform would
 store an empty key and that tool would fail at run time.
 
-## 3. Create the image repository, then build and push the app
+## 3. Create the image repositories, then build and push both images
 
 ```bash
 terraform init
 terraform validate
-terraform apply -target=aws_ecr_repository.app
+terraform apply -target=aws_ecr_repository.app -target=aws_ecr_repository.gateway
 ```
 
-Review: it should create only `random_id.suffix` and `aws_ecr_repository.app`.
+Review: it should create only `random_id.suffix`, `aws_ecr_repository.app` and
+`aws_ecr_repository.gateway`.
 
 ```bash
 REPO="$(terraform output -raw ecr_repository_url)"
@@ -69,10 +76,13 @@ B=(--platform linux/arm64 --secret id=extra_ca,src="$REQUESTS_CA_BUNDLE")
 cd ../..
 docker buildx build "${B[@]}" -t "$REPO:v1" --push .
 cd deploy/ecs
+GW="$(terraform output -raw gateway_ecr_repository_url)"
+docker buildx build --platform linux/arm64 -t "$GW:v1" --push gateway
 ```
 
-One image runs both services (the worker starts with `python -m
-tripmate.worker`). It must be `linux/arm64`: the tasks run on Graviton. The
+The gateway image is LiteLLM pinned by digest plus our config; its build
+installs nothing, so it needs no CA secret. One app image runs both services (the worker starts with `python -m
+tripmate.worker`), the eval job and the gateway admin task. It must be `linux/arm64`: the tasks run on Graviton. The
 `--secret` passes your TLS-inspecting proxy's CA to `pip` during the build only;
 without such a proxy, set `B=(--platform linux/arm64)` instead.
 
@@ -84,13 +94,18 @@ terraform plan -out=tripmate.plan
 
 Review before applying:
 
-- 65 to add at test size (67 with `alarm_email` set, 2 more with `ha = true`;
-  step 3 already made 2), **0 to change, 0 to destroy**.
+- 92 to add at test size (94 with `alarm_email` set, 2 more with `ha = true`;
+  step 3 already made 3), **0 to change, 0 to destroy**.
 - `aws_db_instance.main`: `multi_az = false`, `db.t4g.micro`, no password
   anywhere (RDS manages it in Secrets Manager).
 - `aws_lb.internal`: `internal = true`.
 - `aws_secretsmanager_secret_version.tool_keys`: the value shows as write-only.
 - One `aws_nat_gateway` (test size).
+- `aws_iam_role_policy.worker`: no `bedrock:InvokeModel`; only
+  `aws_iam_role_policy.gateway` has it.
+- `aws_secretsmanager_secret_version.gateway_keys`: the value shows as write-only.
+- `aws_ecs_task_definition.gateway`: two containers, `db-init` (master
+  database user) and `gateway` (`DB_USER` is `litellm`).
 
 ```bash
 terraform apply tripmate.plan
@@ -99,7 +114,39 @@ terraform apply tripmate.plan
 The database takes 5-10 minutes; CloudFront goes live a few minutes after
 `apply` returns.
 
-## 5. Create a test user (no public sign-up)
+## 5. Register the gateway keys (one-off task)
+
+The gateway is private, so its admin runs inside the VPC, as a one-off task on
+the app image. First wait for the gateway service, then set up a few
+variables used by every one-off task below:
+
+```bash
+C="$(terraform output -raw cluster)"
+aws ecs wait services-stable --cluster "$C" --services gateway
+SUBNETS="$(terraform output -raw private_subnets)"
+SG="$(terraform output -raw worker_security_group)"
+NET="awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}"
+RT=(--cluster "$C" --launch-type FARGATE --network-configuration "$NET")
+Q=(--query 'tasks[0].taskArn' --output text)
+X='tasks[0].containers[0].exitCode'
+ADMIN="$(terraform output -raw gateway_admin_task)"
+```
+
+Run the bootstrap (it registers the worker's and the eval job's keys with
+their budgets; safe to run again):
+
+```bash
+ARN="$(aws ecs run-task "${RT[@]}" "${Q[@]}" --task-definition "$ADMIN")"
+aws ecs wait tasks-stopped --cluster "$C" --tasks "$ARN"
+aws ecs describe-tasks --cluster "$C" --tasks "$ARN" --query "$X" --output text
+aws logs tail "$(terraform output -raw gateway_admin_log_group)" --since 15m
+```
+
+Exit code `0`, and the log says `tripmate-worker: created` and
+`tripmate-evals: created`. Until this has run, the worker's model calls get
+"LLM gateway rejected the key".
+
+## 6. Create a test user (no public sign-up)
 
 ```bash
 POOL="$(terraform output -raw user_pool_id)"
@@ -110,14 +157,13 @@ aws cognito-idp admin-set-user-password "${P[@]}" --password "$PW" --permanent
 unset PW
 ```
 
-## 6. Test
+## 7. Test
 
-Both services should be running:
+All three services should be running:
 
 ```bash
-C="$(terraform output -raw cluster)"
-Q='services[].[serviceName,runningCount,desiredCount]'
-aws ecs describe-services --cluster "$C" --services api worker --query "$Q" --output table
+S='services[].[serviceName,runningCount,desiredCount]'
+aws ecs describe-services --cluster "$C" --services api worker gateway --query "$S" --output table
 terraform output -raw app_url; echo
 ```
 
@@ -140,13 +186,44 @@ Logs (JSON, one `run_id` per run):
 ```bash
 aws logs tail "$(terraform output -raw api_log_group)" --since 30m
 aws logs tail "$(terraform output -raw worker_log_group)" --since 30m
+aws logs tail "$(terraform output -raw gateway_log_group)" --since 30m
 ```
+
+**The gateway as a platform.** Three one-off tasks, each a few cents or less.
+The eval job is a second consumer with its own key and budget; the routing
+suite forces a tool call on every case, which the gateway must pass through
+untouched. The budget check proves an over-budget key is refused. `spend`
+shows each consumer's spend (about a minute behind).
+
+```bash
+E='{"containerOverrides":[{"name":"evals","command":'
+E="$E"'["python","-m","evals.run_evals","--suite","routing","--limit","3"]}]}'
+EVALS="$(terraform output -raw evals_task)"
+ARN="$(aws ecs run-task "${RT[@]}" "${Q[@]}" --task-definition "$EVALS" --overrides "$E")"
+aws ecs wait tasks-stopped --cluster "$C" --tasks "$ARN"
+aws logs tail "$(terraform output -raw evals_log_group)" --since 15m
+```
+
+```bash
+P='{"containerOverrides":[{"name":"gateway-admin","command":'
+cmd() { printf '%s["python","-m","tripmate.gateway_admin","%s"]}]}' "$P" "$1"; }
+O="$(cmd budget-check)"
+ARN="$(aws ecs run-task "${RT[@]}" "${Q[@]}" --task-definition "$ADMIN" --overrides "$O")"
+aws ecs wait tasks-stopped --cluster "$C" --tasks "$ARN"
+O="$(cmd spend)"
+ARN="$(aws ecs run-task "${RT[@]}" "${Q[@]}" --task-definition "$ADMIN" --overrides "$O")"
+aws ecs wait tasks-stopped --cluster "$C" --tasks "$ARN"
+aws logs tail "$(terraform output -raw gateway_admin_log_group)" --since 15m
+```
+
+The admin log ends with `budget check: call 2 was refused with budget_exceeded,
+as it should be` and one spend line per alias. No command here prints a key.
 
 Optional, the full design: `terraform apply -var ha=true` adds the second
 NAT, converts RDS to Multi-AZ (10-20 minutes) and runs two of each task.
 `terraform apply -var ha=false` goes back.
 
-## 7. Destroy (as soon as you're done)
+## 8. Destroy (as soon as you're done)
 
 Same shell, so the `TF_VAR_` keys are still set (in a new shell Terraform asks
 for them; any text works for a destroy).
@@ -156,6 +233,8 @@ terraform destroy
 ```
 
 It takes 15-20 minutes (the database, then CloudFront, then its VPC origin).
+The secrets (keys) and both image repositories are deleted at once; nothing
+waits in a recovery window.
 If it ends with `DependencyViolation` on the VPC or a subnet, CloudFront's
 service-managed network interfaces were still detaching: wait 5 minutes and
 run `terraform destroy` again. Then check nothing tagged `Project=tripmate`
@@ -179,6 +258,11 @@ cd deploy/ecs
 terraform apply -var image_tag=v2
 ```
 
+A new gateway image works the same way: build `deploy/ecs/gateway` with a new
+tag and `terraform apply -var gateway_image_tag=v2`. To rotate the gateway's
+keys, `terraform apply -var gateway_keys_version=2`, then run the bootstrap
+task again (step 5): it replaces each consumer's old key.
+
 ECS rolls each service: new tasks must pass the health check before old ones
 stop, and the deployment circuit breaker rolls back a version that keeps
 failing. The worker drains for up to 120 seconds on the way out.
@@ -189,7 +273,10 @@ failing. The worker drains for up to 120 seconds on the way out.
 |---|---|
 | Apply fails just after creating a role (AccessDenied) | IAM changes take a few seconds to spread. Run `terraform apply` again. |
 | Tasks start and stop again | Read the log: `Invalid TripMate settings` names the bad setting; `exec format error` means the image wasn't built for `linux/arm64`. |
-| CloudFront returns 502 or 504 | The API task isn't healthy yet (check step 6), or the VPC origin is still deploying (up to about 10 minutes after create). |
+| CloudFront returns 502 or 504 | The API task isn't healthy yet (check step 7), or the VPC origin is still deploying (up to about 10 minutes after create). |
+| The gateway service never becomes stable | Read the gateway log group: the `db-init` stream must end with `role litellm and schema litellm are ready`. "the database refused or failed" there means the master secret or TLS; a `gateway` stream that stops at the migrations means the role. |
+| Plans fail with "LLM gateway rejected the key" | The bootstrap task hasn't run since the keys were (re)written: step 5. |
+| Plans fail with "LLM budget exhausted" | That consumer's daily budget is spent (`spend` shows it). Raise `worker_budget_usd` and run the bootstrap again, or wait for the daily reset. |
 | Plans stay "Working..." for minutes | The worker isn't taking jobs: check its log, and whether a message reached the dead-letter queue (the `dead-letters` alarm). |
 | Plans say "live hotel data unavailable" | The worker can't reach Tavily: the key, or the NAT route. Look for `tool_call_failed` in the worker log. |
 | `docker buildx` fails with SSL errors | The proxy's CA isn't reaching pip: check `echo "$REQUESTS_CA_BUNDLE"` points at the bundle. |
@@ -203,6 +290,7 @@ failing. The worker drains for up to 120 seconds on the way out.
 | Fargate ARM64: API 0.5 vCPU/1 GB, worker 1 vCPU/2 GB | about USD 0.06/hour | about USD 0.12/hour |
 | RDS db.t4g.micro + 20 GB gp3 | about USD 0.02/hour | about USD 0.04/hour |
 | Bedrock VPC endpoint | USD 0.01/hour | USD 0.02/hour |
+| LLM gateway: Fargate ARM64 0.5 vCPU/1 GB | about USD 0.02/hour | about USD 0.04/hour |
 | WAF (web ACL + 3 rules) | about USD 0.01/hour | about USD 0.01/hour |
-| **Total while it exists** | **about USD 0.18/hour (USD 4.3/day)** | **about USD 0.31/hour** |
+| **Total while it exists** | **about USD 0.20/hour (USD 4.8/day)** | **about USD 0.35/hour** |
 | Per plan: Claude (Haiku + Sonnet) and the guardrail | about USD 0.05-0.10 | same |

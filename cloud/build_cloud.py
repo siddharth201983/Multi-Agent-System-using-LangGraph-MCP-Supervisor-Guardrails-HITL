@@ -165,7 +165,7 @@ TEMPLATE = r"""<!doctype html>
   <p>Diagrams as code (mingrammer <code style="background:#2e5486;color:#fff">diagrams</code>, cloud/architecture.py), drawn from the
      code after the production fixes · 31 Dec 2026 · the app, CI and the Terraform for both plans are built and tested; neither plan
      is deployed yet: Plan A on ECS Fargate (deploy/ecs), Plan B on Bedrock AgentCore (deploy/agentcore) · 1 Jan 2027: Plan A is
-     drawn as a network with the LLM gateway (gateway parts proposed until built, docs/design)</p>
+     drawn as a network with its private LLM gateway (built; Terraform written, not deployed; docs/design)</p>
 </header>
 <nav id="tabs"></nav>
 <main>

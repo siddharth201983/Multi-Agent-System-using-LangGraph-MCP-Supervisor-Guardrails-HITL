@@ -58,7 +58,7 @@ self-contained file).
 | [One request, end to end](cloud/out/tripmate-03-e2e.png) | 202 and a background job, three tool calls at once, polling, checkpoint, resume |
 | [Guardrail layers](cloud/out/tripmate-04-guardrail.png) | Rules, Bedrock Guardrails at a pinned version, classifier, fail-closed paths, untrusted tool data, output check, DOMPurify + CSP |
 | [Identity and secrets](cloud/out/tripmate-05-identity.png) | Sign-in and run ownership, the IAM user and roles, least-privilege policies, write-only secrets, the MCP environment allowlist |
-| [Tests, evals and delivery](cloud/out/tripmate-06-quality.png) | 191 tests, live evals, the gate, CI, and shipping with the runbooks |
+| [Tests, evals and delivery](cloud/out/tripmate-06-quality.png) | 226 tests, live evals, the gate, CI, and shipping with the runbooks |
 
 The diagrams are code (mingrammer [`diagrams`](https://diagrams.mingrammer.com/)) in `cloud/architecture.py`;
 the step text is in `cloud/steps.py` and the box details in `cloud/details.py`. To rebuild:
@@ -86,6 +86,7 @@ in the code, each with tests.
 | Plain-text logs | **JSON logs** with the run ID on every line, owner hashed, credentials redacted | `tripmate/logs.py` |
 | One shared Postgres connection | **Connection pools**; schema setup under an advisory lock so tasks starting together don't collide | `tripmate/checkpoint.py`, `tripmate/runs.py` |
 | No CI | **GitHub Actions:** ruff, mypy, pip-audit, pytest with a Postgres service, the eval harness in dry run, terraform fmt and validate | `.github/workflows/ci.yml` |
+| Plan A: every app role could call any allowed model, and the quota counted runs, not spend | A private **LLM gateway** (LiteLLM, pinned, non-root) is the only door to Bedrock: a virtual key, a USD budget and a TPM limit per consumer (the worker, the eval job), `fast`/`smart` aliases with fallback, spend per key, its own least-privilege database role. [Design](docs/design/2027-01-01-llm-gateway-design.md), with a spike that proved forced tool calls pass through | `tripmate/llm.py` (`GatewayLLM`), `tripmate/gateway_admin.py`, `deploy/ecs/gateway*` |
 
 Two findings worth knowing: **pip-audit** found 21 known vulnerabilities in the pinned versions
 (upgrading LangGraph to 1.3.6, MCP to 1.30.0 and the Postgres checkpointer to 3.3.1 cleared them), and
@@ -105,7 +106,7 @@ siblings were running**; 1.3.6 does, and a test pins it.
 | Supply chain | `uvx` downloaded and ran the latest `aviationstack-mcp` on every start | Pinned (1.8.1) and installed at image build time; CDN scripts replaced by vendored, integrity-checked copies | Code you didn't write shouldn't change under you at run time. |
 | TLS | Forced certifi's CA bundle | Uses `SSL_CERT_FILE` or the OS trust store | Forcing certifi breaks behind TLS-inspecting corporate proxies. |
 | Bugs | `extract_destination` never returned its value, so weather always got `None` | Fixed; the supervisor's extracted destination is reused | One fewer model call per weather lookup. |
-| Quality | No tests, no evals | 191 tests and three eval suites with a gate | Changes to prompts or models are measured, not guessed. |
+| Quality | No tests, no evals | 226 tests and three eval suites with a gate | Changes to prompts or models are measured, not guessed. |
 
 ## The guardrail
 
@@ -184,7 +185,7 @@ AviationStack and OpenWeatherMap.
 3. **Run.**
 
    ```bash
-   .venv/bin/python -m pytest                                   # 191 tests; 4 need TRIPMATE_TEST_PG
+   .venv/bin/python -m pytest                                   # 226 tests; 6 need TRIPMATE_TEST_PG
    .venv/bin/uvicorn --factory tripmate.api:create_app --reload  # web UI at http://127.0.0.1:8000
    ```
 
@@ -240,7 +241,8 @@ refused. Together they cost a few cents.
 
 ```bash
 export LLM_BACKEND=gateway TRIPMATE_FAST_MODEL=fast TRIPMATE_SMART_MODEL=smart
-LLM_GATEWAY_KEY="$LLM_GATEWAY_EVALS_KEY" .venv/bin/python evals/run_evals.py --suite routing --limit 3
+export LLM_GATEWAY_KEY="$LLM_GATEWAY_EVALS_KEY"
+.venv/bin/python evals/run_evals.py --suite routing --limit 3
 .venv/bin/python -m tripmate.gateway_admin budget-check
 sleep 60; .venv/bin/python -m tripmate.gateway_admin spend
 docker compose -f docker-compose.gateway.yml down -v
@@ -256,9 +258,9 @@ a key. To try a whole plan in the UI through the gateway, start the app in the s
 |---|---|---|
 | Terraform | [`deploy/ecs`](deploy/ecs) | [`deploy/agentcore`](deploy/agentcore) |
 | Runbook | [`deploy/ecs/RUNBOOK.md`](deploy/ecs/RUNBOOK.md) | [`deploy/agentcore/RUNBOOK.md`](deploy/agentcore/RUNBOOK.md) |
-| Shape | CloudFront + WAF → VPC origin → internal ALB → API service → SQS → worker service; RDS PostgreSQL; NAT; Bedrock VPC endpoint | CloudFront + WAF + S3 → API Gateway (JWT) → BFF Lambda + DynamoDB → AgentCore Runtime (microVM per run) → Memory, Gateway, Identity |
+| Shape | CloudFront + WAF → VPC origin → internal ALB → API service → SQS → worker service → private LLM gateway (Cloud Map) → Bedrock; RDS PostgreSQL; NAT; Bedrock VPC endpoint | CloudFront + WAF + S3 → API Gateway (JWT) → BFF Lambda + DynamoDB → AgentCore Runtime (microVM per run) → Memory, Gateway, Identity |
 | Size switch | `ha = false` (test size: one NAT, single-AZ RDS, one task each) or `ha = true` | Scales per session by design |
-| Cost while it exists | about USD 0.18/hour at test size | well under USD 1/day idle |
+| Cost while it exists | about USD 0.20/hour at test size | well under USD 1/day idle |
 | Per plan | about USD 0.05-0.10 of Claude tokens | same |
 
 Both keep secrets out of Terraform state (write-only arguments, RDS-managed passwords), pin the
@@ -270,7 +272,7 @@ guardrail version, give every role only what it uses, and use immutable image ta
 | Path | What it is |
 |---|---|
 | `tripmate/settings.py` | Every setting, validated at start-up (pydantic-settings) |
-| `tripmate/llm.py` | Async Bedrock client: fast and smart tiers, forced tool calls, Haiku fallback, usage tracking |
+| `tripmate/llm.py` | Async model clients: Bedrock directly, or the Plan A LLM gateway (`LLM_BACKEND`); fast and smart tiers, forced tool calls, fallback, usage tracking |
 | `tripmate/guardrails.py` | Layered, fail-closed input check; output check; `untrusted()` wrapper |
 | `tripmate/routing.py` | Supervisor prompt, `route_request` tool, validation and the fan-out routers |
 | `tripmate/graph.py` | The LangGraph graph: agents, parallel branches, join, critic, approval, final plan |
@@ -283,10 +285,13 @@ guardrail version, give every role only what it uses, and use immutable image ta
 | `tripmate/worker.py` | Plan A worker: SQS long polling, graceful drain |
 | `tripmate/agentcore_app.py` | Plan B runtime contract: `POST /invocations`, `GET /ping` |
 | `tripmate/bff.py` | Plan B BFF Lambda behind API Gateway |
+| `tripmate/gateway_admin.py` | Plan A LLM gateway admin: register the consumers' keys, spend, a budget self-check, its database role |
 | `tripmate/mcp_servers/weather.py` | Our OpenWeatherMap MCP server |
 | `ui/` | The web UI (vanilla JS; vendored marked and DOMPurify) |
-| `deploy/` | Terraform for both plans, shared modules and the runbooks |
-| `evals/`, `tests/` | Eval datasets and runner; 191 tests |
+| `deploy/` | Terraform for both plans, shared modules and the runbooks; `deploy/ecs/gateway/` is the LLM gateway image |
+| `docker-compose.gateway.yml` | Local rehearsal of the LLM gateway |
+| `docs/design/` | Design and plan for the LLM gateway |
+| `evals/`, `tests/` | Eval datasets and runner; 226 tests (six need a Postgres) |
 | `cloud/` | The architecture diagrams as code |
 
 ## Next steps
@@ -296,6 +301,8 @@ guardrail version, give every role only what it uses, and use immutable image ta
 - Prompt caching for the long, repeated system prompts.
 - Stream the final plan token by token (progress per step is in; tokens would need SSE or WebSockets).
 - Install dependencies with hash checking (`--require-hashes`) as well as version pins.
+- TLS on the worker-to-gateway hop (ECS Service Connect with a private CA), and Redis so the
+  gateway's TPM limits are shared when it runs as two tasks.
 - A deploy job in CI with an OIDC role, and a scheduled live eval with `--gate`.
 
 ## License

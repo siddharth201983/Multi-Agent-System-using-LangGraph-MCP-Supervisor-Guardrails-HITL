@@ -21,9 +21,8 @@ def S(what, why="", watch=""):
 INTROS = {
     "full": "Plan A (ECS Fargate), the classic container design, drawn as a network: VPC, subnets, security "
             "groups and the LLM gateway. The Terraform is in [[deploy/ecs]] (deploy, test and destroy: "
-            "[[deploy/ecs/RUNBOOK.md]]); it isn't deployed yet. The gateway (LiteLLM), its security group, Cloud "
-            "Map and the eval job come from [[docs/design/2027-01-01-llm-gateway-design.md]] and are marked "
-            "proposed until they're built. Two ways into the private subnets, kept apart on purpose: user traffic "
+            "[[deploy/ecs/RUNBOOK.md]]); it isn't deployed yet. The gateway (LiteLLM) follows "
+            "[[docs/design/2027-01-01-llm-gateway-design.md]]. Two ways into the private subnets, kept apart on purpose: user traffic "
             "(north-south) through CloudFront, the VPC origin and the internal ALB; service-to-service traffic "
             "(east-west) from the worker straight to the gateway, never through the ALB, because the ALB is "
             "CloudFront's origin, the public door. Dashed boxes are security groups: each one names who may "
@@ -42,14 +41,14 @@ INTROS = {
            "answers at once with a run ID and the run continues as a background job; the browser polls for "
            "progress. In a full plan: four or five calls to Haiku, two to Sonnet, three tool calls at the same "
            "time, a checkpoint while a person reviews the draft, and a resume from that checkpoint. In Plan A the "
-           "model calls pass through the private LLM gateway (proposed); locally and in Plan B they go straight "
-           "to Bedrock.",
+           "model calls pass through the private LLM gateway; locally and in Plan B they go straight to "
+           "Bedrock.",
     "guardrail": "How [[tripmate/guardrails.py]] keeps TripMate on task. Three input layers, cheapest first; "
                  "anything that can't reach a decision is blocked. Tool output is fenced off from instructions, "
                  "the final answer is checked on the way out, and the browser cleans it again before showing it.",
     "identity": "Who each person and piece is, where the keys live, and what each one may see. The local IAM "
                 "user is in use today; the roles, Cognito and the secrets are in the Terraform for both plans.",
-    "quality": "How a change is proven before it ships: 191 offline tests (four of them against a real "
+    "quality": "How a change is proven before it ships: 226 offline tests (six of them against a real "
                "Postgres when one is available), live evals against Bedrock with accuracy, latency and cost, "
                "a gate that turns the numbers into pass or fail, and CI on every pull request.",
 }
@@ -90,22 +89,22 @@ STEPS = {
             "on from the last checkpoint instead of starting again.",
             "A job that fails three times goes to the dead-letter queue, which raises an alarm."),
         "The worker finds the gateway by a private DNS name": S(
-            ["Proposed: the worker looks up [[litellm.<namespace>]] in a Cloud Map private DNS namespace.",
+            ["The worker looks up [[litellm.<namespace>]] in a Cloud Map private DNS namespace.",
              "The name resolves straight to the gateway tasks' private IPs; ECS keeps the records up to date as "
              "tasks start and stop."],
             "Service discovery without a load balancer: no extra hop, no extra hourly cost, and nothing that "
             "CloudFront could ever route to."),
         "The worker calls the gateway directly, not through the ALB": S(
-            ["Proposed: the worker calls the gateway on port 4000 with its own virtual key, using the Anthropic "
-             "Messages API format.",
-             "The gateway's security group accepts port 4000 only from the app security group: no CIDR, no "
-             "CloudFront, no ALB."],
+            ["The worker calls the gateway on port 4000 with its own virtual key, using the Anthropic Messages "
+             "API format.",
+             "The gateway's security group accepts port 4000 only from the worker security group (the worker, the "
+             "eval job, the gateway admin task): not the API tasks, no CIDR, no CloudFront, no ALB."],
             "The ALB is CloudFront's origin, the public door. A service behind it is one CloudFront setting "
             "away from the internet, and the ALB's group admits CloudFront, not just our tasks. Keeping the "
             "gateway off the ALB means there is no path from the internet to it at all.",
             "Private is one layer, not the whole model: the key, the budget and the IAM role still apply."),
         "Only the gateway may invoke the models": S(
-            ["Proposed: the gateway's task role is the only one with [[bedrock:InvokeModel]]; it signs requests "
+            ["The gateway's task role is the only one with [[bedrock:InvokeModel]]; it signs requests "
              "with SigV4 and reaches Bedrock through the interface endpoint on port 443.",
              "[[fast]] is Claude Haiku 4.5 (guardrail classifier, routing through a forced [[route_request]] "
              "tool, the specialists, the critic); [[smart]] is Claude Sonnet 4.6 (the draft and the final plan).",
@@ -117,7 +116,7 @@ STEPS = {
             ["Input layers, cheapest first: rules, then Bedrock Guardrails at a pinned version, then the "
              "classifier; anything undecided is blocked.",
              "The worker calls [[ApplyGuardrail]] itself through the same interface endpoint, so the endpoint's "
-             "security group accepts port 443 from the app group (guardrail) and the gateway group (models)."],
+             "security group accepts port 443 from the worker group (guardrail) and the gateway group (models)."],
             "The fail-closed guardrail is part of the app's safety logic; the gateway only governs model access.",
             "Production refuses to start without a guardrail ID, or with the guardrail at [[DRAFT]]."),
         "Tool calls leave through the NAT gateway": S(
@@ -140,25 +139,28 @@ STEPS = {
             "in both plans (API Gateway and Lambda can't hold a stream open).",
             "A run that stops making progress for 15 minutes is shown as failed instead of spinning forever."),
         "The gateway keeps keys, budgets and spend in Postgres": S(
-            ["Proposed: LiteLLM stores its virtual keys, budgets and spend in its own schema [[litellm]] on the "
-             "same RDS instance; the database security group accepts 5432 from the app and gateway groups only.",
+            ["LiteLLM stores its virtual keys, budgets and spend in its own schema [[litellm]] on the same RDS "
+             "instance, as its own database role that can't read the app's tables. An init container "
+             "([[db-init]]) sets that role up with the master user first; the gateway never gets the master "
+             "credentials. The connection uses TLS.",
              "A budget is checked before each call against the spend so far, so one call can go over; spend is "
              "written to Postgres about once a minute."],
             "Budgets live in the database, so two gateway tasks ([[ha = true]]) share them correctly.",
             "Budgets are in US dollars (LiteLLM turns tokens into cost); the per-key token limit is per minute "
             "(TPM)."),
         "The eval job is a second consumer with its own key": S(
-            ["Proposed: the eval harness runs as a one-off Fargate task inside the VPC, with the evals virtual "
-             "key.",
+            ["The eval harness runs as a one-off Fargate task inside the VPC, with the evals virtual key; the "
+             "gateway admin task (keys, spend, a budget self-check) runs the same way.",
              "Its budget and TPM limit are separate from the worker's, so a big eval run can't starve real users."],
             "The gateway is private, so evals can't reach it from a laptop; running them in the VPC is also how "
             "an eval gate would run in CI/CD.",
             "Other projects (the knowledge assistant, n8n) live outside this VPC and are not consumers in v1."),
         "Keys, roles and images at task start": S(
             ["Each service has its own task role: the API may only send to the queue; the worker may call the "
-             "guardrail and the queue; only the gateway may invoke models (proposed).",
+             "guardrail and the queue; only the gateway may invoke models.",
              "ECS reads the secrets from Secrets Manager when a task starts: the tool keys and the worker's "
-             "gateway key for the worker; the master key and the database secret for the gateway.",
+             "gateway key for the worker; the master key and its own database role's password for the gateway; "
+             "the master database user only for the gateway's [[db-init]] container.",
              "Image layers come from S3 through the free S3 gateway endpoint, so they skip the NAT."],
             "No access keys anywhere. Terraform writes the keys as write-only values, so they never reach the "
             "plan or the state file.",
@@ -390,7 +392,7 @@ STEPS = {
         "In AWS: roles, with no keys at all": S(
             ["ECS task roles (Plan A) and the AgentCore runtime and gateway roles (Plan B) give short-lived "
              "credentials, each scoped to what that piece uses.",
-             "In Plan A only the LLM gateway's role may invoke models (proposed); the worker keeps "
+             "In Plan A only the LLM gateway's role may invoke models; the worker keeps "
              "[[bedrock:ApplyGuardrail]] for the guardrail."]),
         "Two models only, and only through their profiles": S(
             ["The policies allow Haiku 4.5 and Sonnet 4.6, and only when called through their US inference "
@@ -399,8 +401,8 @@ STEPS = {
             ["Locally the keys sit in [[.env]], which git and Docker ignore.",
              "In AWS, Terraform writes them as write-only values (Secrets Manager in Plan A, AgentCore Identity "
              "in Plan B), so they never land in the plan or the state file.",
-             "Plan A's gateway keys (a master key and one virtual key per consumer) are write-only secrets too "
-             "(proposed)."]),
+             "Plan A's gateway keys (a master key, one virtual key per consumer, its database role's password) "
+             "are write-only secrets too."]),
         "Each MCP server gets only its own key": S(
             ["Each stdio MCP subprocess gets an allowlisted environment plus its own key, nothing else."],
             "Third-party server code never sees AWS credentials or the other keys."),
@@ -418,8 +420,9 @@ STEPS = {
     # ------------------------------------------------------------------ quality
     "quality": {
         "Offline tests on every change": S(
-            ["191 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
-             "the API, the three entry points and the UI's CSP rules.",
+            ["226 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
+             "the API, the three entry points, the UI's CSP rules, and the LLM gateway (client, key admin, "
+             "image config).",
              "The Postgres store and checkpointer tests run against a real database when [[TRIPMATE_TEST_PG]] "
              "is set (CI starts one)."],
             "Fast enough to run on every change, and they need no AWS account."),

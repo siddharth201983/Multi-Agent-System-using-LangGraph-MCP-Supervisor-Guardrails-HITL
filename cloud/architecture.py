@@ -105,7 +105,7 @@ def diagram(flow, **extra):
 # =========================================================================== #
 SG = {"style": "dashed", "bgcolor": "white", "pencolor": "#6b7a90", "fontsize": "11"}
 f = Flow("full", "tripmate-01-full",
-         "Plan A (ECS Fargate) network: VPC, subnets, security groups and the proposed LLM gateway")
+         "Plan A (ECS Fargate) network: VPC, subnets, security groups and the LLM gateway")
 a_in = f.step("A request reaches CloudFront, the only public door")
 a_origin = f.step("CloudFront enters the VPC through the VPC origin")
 a_api_s = f.step("The ALB hands /v1 calls to the API tasks")
@@ -124,12 +124,12 @@ a_ops = f.step("Logs, alarms and how new code gets there")
 with diagram(f, ranksep="0.9", nodesep="0.5"):
     users = AwsUsers("Travellers\nbrowser", nodeid="travellers")
     dev = User("Developer\nbuilds · deploys", nodeid="developer")
-    with Cluster("AWS account  ·  us-east-1  ·  Terraform written, not deployed  ·  gateway parts proposed"):
+    with Cluster("AWS account  ·  us-east-1  ·  Terraform written, not deployed"):
         with Cluster("Edge (global)"):
             cdn = CloudFront("CloudFront\nthe only public door", nodeid="a_cloudfront")
             waf = WAF("AWS WAF\nmanaged rules · rate limit", nodeid="a_waf")
         cog = Cognito("Cognito\nsign-in (PKCE)", nodeid="a_cognito")
-        cmap = CloudMap("Cloud Map  (proposed)\nprivate DNS\nlitellm.<namespace>", nodeid="cloudmap")
+        cmap = CloudMap("Cloud Map\nprivate DNS\nlitellm.<namespace>", nodeid="cloudmap")
         with Cluster("VPC 10.20.0.0/16  ·  two AZs"):
             with Cluster("Public subnets"):
                 nat = NATGateway("NAT gateway\n1 at test size · 2 with ha", nodeid="nat")
@@ -138,15 +138,16 @@ with diagram(f, ranksep="0.9", nodesep="0.5"):
                     alb = ALB("Internal ALB\nCloudFront's origin\nno public address", nodeid="alb")
                 with Cluster("SG app  ·  in: 8000 from alb", graph_attr=SG):
                     api = Fargate("API tasks\n/v1 · owner · quota", nodeid="a_api")
+                with Cluster("SG worker  ·  outbound only", graph_attr=SG):
                     worker = Fargate("Worker tasks\nthe LangGraph graph\n+ 2 MCP servers (stdio)", nodeid="a_worker")
-                    evaljob = Fargate("Eval job  (proposed)\none-off task", nodeid="eval_job")
-                with Cluster("SG gateway (proposed)  ·  in: 4000 from app only", graph_attr=SG):
-                    gw = Fargate("LLM gateway  (proposed)\nLiteLLM · fast / smart\nkeys · budgets · fallback",
+                    evaljob = Fargate("Eval job · gateway admin\none-off tasks", nodeid="eval_job")
+                with Cluster("SG gateway  ·  in: 4000 from worker only", graph_attr=SG):
+                    gw = Fargate("LLM gateway\nLiteLLM · fast / smart\nkeys · budgets · fallback\nown DB role (db-init)",
                                  nodeid="gw_litellm")
-                with Cluster("SG db  ·  in: 5432 from app + gateway", graph_attr=SG):
-                    rds = RDSPostgresqlInstance("RDS PostgreSQL 17\nruns · checkpoints\n+ schema litellm (proposed)",
+                with Cluster("SG db  ·  in: 5432 from app + worker + gateway", graph_attr=SG):
+                    rds = RDSPostgresqlInstance("RDS PostgreSQL 17 · TLS\nruns · checkpoints\n+ schema litellm",
                                                 nodeid="rds")
-                with Cluster("SG endpoints  ·  in: 443 from app + gateway", graph_attr=SG):
+                with Cluster("SG endpoints  ·  in: 443 from worker + gateway", graph_attr=SG):
                     vpce = Endpoint("Interface endpoint\nbedrock-runtime", nodeid="vpce")
                 s3e = Endpoint("S3 gateway endpoint\nfree · ECR image layers", nodeid="s3_endpoint")
         sqs = SQS("SQS jobs queue\n+ dead-letter queue", nodeid="a_sqs")
@@ -197,7 +198,7 @@ with diagram(f, ranksep="0.9", nodesep="0.5"):
     f.link(evaljob, gw, a_evals, "port 4000 · evals key\n(its own budget)", color=GREEN)
     secrets >> Edge(style="invis") >> cmap  # layout only: keeps Cloud Map in the top row, beside the gateway
     f.link(secrets, worker, a_start, "tool keys · worker key", style="dotted")
-    f.link(secrets, gw, a_start, "master key · DB secret", style="dotted")
+    f.link(secrets, gw, a_start, "master key · litellm DB role", style="dotted")
     f.link(role, gw, a_start, "temporary credentials", style="dotted")
     f.link(s3e, worker, a_start, "image layers (free)", style="dotted")
     f.link(worker, logs, a_ops, "JSON logs, run_id", style="dotted")
@@ -566,7 +567,7 @@ q_ci = f.step("CI on every pull request")
 q_ship = f.step("Build and ship with the runbooks")
 with diagram(f, ranksep="1.1"):
     q_dev = User("Developer", nodeid="q_developer")
-    pytest_n = Python("pytest · 191 tests\nfake model + tools · real Postgres", nodeid="q_pytest")
+    pytest_n = Python("pytest · 226 tests\nfake model + tools · real Postgres", nodeid="q_pytest")
     evals = Python("run_evals.py\nguardrail 27 · routing 12 · e2e 4", nodeid="q_evals")
     with Cluster("Amazon Bedrock"):
         q_haiku = Bedrock("Claude Haiku 4.5\nthe app's calls", nodeid="haiku")

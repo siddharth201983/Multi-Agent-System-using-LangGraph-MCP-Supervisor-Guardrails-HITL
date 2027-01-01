@@ -2,7 +2,7 @@
  {
   "key": "full",
   "file": "tripmate-01-full",
-  "title": "Plan A (ECS Fargate) network: VPC, subnets, security groups and the proposed LLM gateway",
+  "title": "Plan A (ECS Fargate) network: VPC, subnets, security groups and the LLM gateway",
   "steps": [
    {
     "t": "A request reaches CloudFront, the only public door",
