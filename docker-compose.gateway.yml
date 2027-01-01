@@ -1,0 +1,63 @@
+# Local rehearsal of Plan A's LLM gateway, before any AWS cost.
+# (Design: docs/design/2027-01-01-llm-gateway-design.md; steps: README,
+# "Local rehearsal of the LLM gateway".)
+#
+# Runs Postgres, db-init (LiteLLM's own database role, as in the gateway's ECS
+# task) and the gateway image on your machine. The gateway calls the real
+# Amazon Bedrock with the credentials of the Bedrock-only `tripmate` profile,
+# passed in as environment variables. Everything here is local and throwaway:
+# `docker compose -f docker-compose.gateway.yml down -v` removes it.
+name: tripmate-gateway-rehearsal
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tripmate
+      POSTGRES_PASSWORD: rehearsal-only-master
+      POSTGRES_DB: tripmate
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tripmate -d tripmate"]
+      interval: 2s
+      retries: 30
+
+  # The same init step the gateway's ECS task runs first, with the master user.
+  db-init:
+    build:
+      context: .
+      secrets: [extra_ca]
+    command: ["python", "-m", "tripmate.gateway_admin", "db-setup"]
+    environment:
+      DB_HOST: db
+      DB_NAME: tripmate
+      DB_USER: tripmate
+      DB_PASSWORD: rehearsal-only-master
+      DB_SSLMODE: disable # local Postgres has no TLS; RDS requires it
+      LITELLM_DB_PASSWORD: rehearsal-only-litellm-role
+    depends_on:
+      db:
+        condition: service_healthy
+
+  gateway:
+    build: deploy/ecs/gateway
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      DB_HOST: db
+      DB_NAME: tripmate
+      DB_USER: litellm
+      DB_PASSWORD: rehearsal-only-litellm-role
+      DB_SSLMODE: disable
+      AWS_REGION: us-east-1
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?export LITELLM_MASTER_KEY first (README)}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?export the tripmate profile credentials first (README)}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?export the tripmate profile credentials first (README)}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+
+# A TLS-inspecting proxy's CA for pip while building the app image; empty otherwise.
+secrets:
+  extra_ca:
+    file: ${REQUESTS_CA_BUNDLE:-/dev/null}

@@ -213,6 +213,43 @@ Secrets come in at run time; the image contains none and runs as a non-root user
 TLS-inspecting proxy, add `--secret id=extra_ca,src="$REQUESTS_CA_BUNDLE"` to the build (used only
 while installing packages).
 
+### Local rehearsal of the LLM gateway
+
+Plan A puts a private LiteLLM gateway between the app and Bedrock
+([design](docs/design/2027-01-01-llm-gateway-design.md)). `docker-compose.gateway.yml` rehearses
+it on your machine before any AWS cost: Postgres, the same `db-init` step the ECS task runs
+(LiteLLM gets its own database role), and the gateway image, calling the real Bedrock with the
+Bedrock-only `tripmate` profile. Use a separate terminal tab: it changes `AWS_PROFILE`.
+
+```bash
+export AWS_PROFILE=tripmate
+eval "$(aws configure export-credentials --format env)"
+export LITELLM_MASTER_KEY="sk-$(openssl rand -hex 20)"
+export LLM_GATEWAY_MASTER_KEY="$LITELLM_MASTER_KEY"
+export LLM_GATEWAY_WORKER_KEY="sk-$(openssl rand -hex 20)"
+export LLM_GATEWAY_EVALS_KEY="sk-$(openssl rand -hex 20)"
+export LLM_GATEWAY_URL=http://127.0.0.1:4000
+docker compose -f docker-compose.gateway.yml up -d --build
+curl -s http://127.0.0.1:4000/health/liveliness; echo
+.venv/bin/python -m tripmate.gateway_admin bootstrap
+```
+
+Then send real traffic through it: the routing suite forces a tool call on every case (the one
+thing the gateway must pass through untouched), and the budget check proves an over-budget key is
+refused. Together they cost a few cents.
+
+```bash
+export LLM_BACKEND=gateway TRIPMATE_FAST_MODEL=fast TRIPMATE_SMART_MODEL=smart
+LLM_GATEWAY_KEY="$LLM_GATEWAY_EVALS_KEY" .venv/bin/python evals/run_evals.py --suite routing --limit 3
+.venv/bin/python -m tripmate.gateway_admin budget-check
+sleep 60; .venv/bin/python -m tripmate.gateway_admin spend
+docker compose -f docker-compose.gateway.yml down -v
+```
+
+`spend` lags by about a minute (LiteLLM writes spend to Postgres in batches). No command here prints
+a key. To try a whole plan in the UI through the gateway, start the app in the same tab with
+`LLM_GATEWAY_KEY="$LLM_GATEWAY_WORKER_KEY"` before `uvicorn` (see "Running it locally").
+
 ## Deploying (test stacks: deploy, test, destroy)
 
 | | Plan A: ECS Fargate | Plan B: Amazon Bedrock AgentCore |
