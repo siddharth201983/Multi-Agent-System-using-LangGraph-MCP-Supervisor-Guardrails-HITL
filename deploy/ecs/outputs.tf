@@ -62,8 +62,9 @@ output "private_subnets" {
   value = join(",", aws_subnet.private[*].id)
 }
 
-output "app_security_group" {
-  value = aws_security_group.app.id
+output "worker_security_group" {
+  description = "For the one-off tasks (gateway admin, eval job): the only group the gateway admits"
+  value       = aws_security_group.worker.id
 }
 
 output "gateway_admin_task" {

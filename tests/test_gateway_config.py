@@ -54,9 +54,17 @@ def test_gateway_runs_as_a_non_root_user():
 
 def test_database_url_encodes_the_password_and_sets_the_schema():
     url = _entrypoint().database_url(
-        host="db.internal", port="5432", name="tripmate", user="tripmate", password="p@ss:w/rd?#"
+        host="db.internal", port="5432", name="tripmate", user="litellm", password="p@ss:w/rd?#"
     )
-    assert url == "postgresql://tripmate:p%40ss%3Aw%2Frd%3F%23@db.internal:5432/tripmate?schema=litellm"
+    # RDS PostgreSQL 15+ refuses connections without TLS (rds.force_ssl is on by default)
+    assert url == "postgresql://litellm:p%40ss%3Aw%2Frd%3F%23@db.internal:5432/tripmate?schema=litellm&sslmode=require"
+
+
+def test_database_url_sslmode_can_be_relaxed_for_a_local_rehearsal():
+    url = _entrypoint().database_url(
+        host="db", port="5432", name="tripmate", user="litellm", password="x" * 20, sslmode="disable"
+    )
+    assert url.endswith("?schema=litellm&sslmode=disable")
 
 
 def test_entrypoint_refuses_to_start_without_database_parts(monkeypatch):

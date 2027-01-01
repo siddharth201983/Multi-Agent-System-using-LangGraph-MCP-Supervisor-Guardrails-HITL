@@ -6,15 +6,29 @@
 #                                       --> RDS (schema "litellm": keys, budgets, spend)
 #
 # Not behind the ALB: the ALB is CloudFront's origin, the public door. The
-# gateway's security group admits only the app tasks.
+# gateway's security group admits only the worker security group (worker, eval
+# job, gateway admin), not the API tasks.
+#
+# Database: LiteLLM connects as its own role, "litellm", which can create tables
+# in schema "litellm" and cannot read the app's tables. An init container in the
+# gateway's task (db-init, on the app image) creates or refreshes that role with
+# the master credentials; the gateway container never receives them.
 
 locals {
   gateway_image = "${aws_ecr_repository.gateway.repository_url}:${var.gateway_image_tag}"
   gateway_url   = "http://litellm.${aws_service_discovery_private_dns_namespace.internal.name}:4000"
 
-  # One JSON secret holds the master key and one virtual key per consumer; each
-  # task gets only the field it needs.
+  # One JSON secret holds the master key, one virtual key per consumer and the
+  # password of LiteLLM's database role; each container gets only its fields.
   gateway_secret = aws_secretsmanager_secret.gateway_keys.arn
+
+  # Where LiteLLM's database is; both gateway containers use it (with different users).
+  gateway_db_env = [
+    { name = "DB_HOST", value = aws_db_instance.main.address },
+    { name = "DB_PORT", value = tostring(aws_db_instance.main.port) },
+    { name = "DB_NAME", value = aws_db_instance.main.db_name },
+    { name = "DB_SSLMODE", value = "require" }, # RDS PostgreSQL 15+ refuses plain connections
+  ]
 
   # What the worker and the eval job set to reach Claude through the gateway.
   gateway_client_env = [
@@ -46,9 +60,14 @@ ephemeral "random_password" "evals" {
   special = false
 }
 
+ephemeral "random_password" "db" {
+  length  = 40
+  special = false
+}
+
 resource "aws_secretsmanager_secret" "gateway_keys" {
   name                    = "${local.name}/llm-gateway-keys"
-  description             = "LLM gateway: master key and the virtual keys of its consumers"
+  description             = "LLM gateway: master key, consumers' virtual keys, its database role's password"
   recovery_window_in_days = 0 # a test stack: delete at once on destroy
 }
 
@@ -58,6 +77,7 @@ resource "aws_secretsmanager_secret_version" "gateway_keys" {
     master = "sk-${ephemeral.random_password.master.result}"
     worker = "sk-${ephemeral.random_password.worker.result}"
     evals  = "sk-${ephemeral.random_password.evals.result}"
+    db     = ephemeral.random_password.db.result
   })
   secret_string_wo_version = var.gateway_keys_version
 }
@@ -117,39 +137,58 @@ resource "aws_ecs_task_definition" "gateway" {
     cpu_architecture        = "ARM64"
   }
 
-  container_definitions = jsonencode([{
-    name         = "gateway"
-    image        = local.gateway_image
-    essential    = true
-    portMappings = [{ containerPort = 4000, protocol = "tcp" }]
-    environment = [
-      { name = "AWS_REGION", value = local.region },
-      { name = "DB_HOST", value = aws_db_instance.main.address },
-      { name = "DB_PORT", value = tostring(aws_db_instance.main.port) },
-      { name = "DB_NAME", value = aws_db_instance.main.db_name },
-      { name = "DB_USER", value = aws_db_instance.main.username },
-    ]
-    secrets = [
-      { name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" },
-      { name = "LITELLM_MASTER_KEY", valueFrom = "${local.gateway_secret}:master::" },
-    ]
-    healthCheck = {
-      command     = ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"]
-      interval    = 15
-      timeout     = 5
-      retries     = 3
-      startPeriod = 90 # first start runs the database migrations
-    }
-    stopTimeout = 30
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        "awslogs-group"         = aws_cloudwatch_log_group.gateway.name
-        "awslogs-region"        = local.region
-        "awslogs-stream-prefix" = "gateway"
+  container_definitions = jsonencode([
+    {
+      # Runs first, with the master credentials, then exits: creates or refreshes
+      # LiteLLM's own role and schema (tripmate/gateway_admin.py db-setup).
+      name        = "db-init"
+      image       = local.image
+      essential   = false
+      command     = ["python", "-m", "tripmate.gateway_admin", "db-setup"]
+      environment = local.gateway_db_env
+      secrets = [
+        { name = "DB_USER", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:username::" },
+        { name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" },
+        { name = "LITELLM_DB_PASSWORD", valueFrom = "${local.gateway_secret}:db::" },
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.gateway.name
+          "awslogs-region"        = local.region
+          "awslogs-stream-prefix" = "db-init"
+        }
       }
-    }
-  }])
+    },
+    {
+      name         = "gateway"
+      image        = local.gateway_image
+      essential    = true
+      dependsOn    = [{ containerName = "db-init", condition = "SUCCESS" }]
+      portMappings = [{ containerPort = 4000, protocol = "tcp" }]
+      environment  = concat(local.gateway_db_env, [{ name = "AWS_REGION", value = local.region }, { name = "DB_USER", value = "litellm" }])
+      secrets = [
+        { name = "DB_PASSWORD", valueFrom = "${local.gateway_secret}:db::" },
+        { name = "LITELLM_MASTER_KEY", valueFrom = "${local.gateway_secret}:master::" },
+      ]
+      healthCheck = {
+        command     = ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"]
+        interval    = 15
+        timeout     = 5
+        retries     = 3
+        startPeriod = 90 # first start runs the database migrations
+      }
+      stopTimeout = 30
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.gateway.name
+          "awslogs-region"        = local.region
+          "awslogs-stream-prefix" = "gateway"
+        }
+      }
+    },
+  ])
 }
 
 resource "aws_ecs_service" "gateway" {

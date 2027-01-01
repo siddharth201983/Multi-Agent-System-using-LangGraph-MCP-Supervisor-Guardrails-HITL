@@ -3,7 +3,11 @@
 RDS manages the database password in a JSON secret; ECS injects its fields one
 by one (DB_USER, DB_PASSWORD). LiteLLM wants one DATABASE_URL, so this builds
 it, percent-encoding the password (RDS passwords can contain @ : / ? #), puts
-LiteLLM's tables in their own schema, and then hands over to LiteLLM.
+LiteLLM's tables in their own schema, asks for TLS (RDS PostgreSQL 15+ refuses
+plain connections), and then hands over to LiteLLM.
+
+In Plan A the credentials are LiteLLM's own role (see db-setup in
+tripmate/gateway_admin.py), not the master user's.
 """
 
 from __future__ import annotations
@@ -17,10 +21,10 @@ CONFIG = "/app/config.yaml"
 LITELLM = "/app/.venv/bin/litellm"  # absolute path inside the pinned image
 
 
-def database_url(*, host: str, port: str, name: str, user: str, password: str) -> str:
+def database_url(*, host: str, port: str, name: str, user: str, password: str, sslmode: str = "require") -> str:
     return (
         f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/"
-        f"{quote(name, safe='')}?schema={SCHEMA}"
+        f"{quote(name, safe='')}?schema={SCHEMA}&sslmode={quote(sslmode, safe='')}"
     )
 
 
@@ -35,6 +39,7 @@ def database_url_from_env() -> str:
         name=parts["DB_NAME"],
         user=parts["DB_USER"],
         password=parts["DB_PASSWORD"],
+        sslmode=os.environ.get("DB_SSLMODE", "require"),
     )
 
 

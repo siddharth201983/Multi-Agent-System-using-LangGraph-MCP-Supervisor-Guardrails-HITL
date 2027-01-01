@@ -1,7 +1,9 @@
 """Admin for Plan A's LLM gateway: register the consumers' virtual keys, report spend.
 
-    python -m tripmate.gateway_admin bootstrap   # create, update or rotate the keys (safe to re-run)
-    python -m tripmate.gateway_admin spend       # spend per key alias
+    python -m tripmate.gateway_admin bootstrap      # create, update or rotate the keys (safe to re-run)
+    python -m tripmate.gateway_admin spend          # spend per key alias
+    python -m tripmate.gateway_admin budget-check   # prove the gateway refuses an over-budget key
+    python -m tripmate.gateway_admin db-setup       # LiteLLM's own Postgres role, limited to its schema
 
 The gateway is private, so this runs as a one-off ECS task inside the VPC, on
 the app image. It reads:
@@ -17,6 +19,12 @@ Terraform generates the keys and stores them in Secrets Manager; this only
 registers them with their budgets. Budgets are USD per day (LiteLLM turns
 tokens into cost); TPM and RPM are per-minute limits.
 
+db-setup runs as an init container in the gateway's task, with the master
+database credentials (DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD,
+DB_SSLMODE) and LITELLM_DB_PASSWORD. It gives LiteLLM a role of its own that
+can create tables in schema "litellm" and cannot read the app's tables, so the
+gateway itself never holds the master credentials.
+
 Nothing here prints a key: LiteLLM's admin replies echo the full key, so a
 reply body is never printed or logged, only an alias and a status.
 """
@@ -25,11 +33,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import sys
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from psycopg import sql
 from pydantic import SecretStr
 
 MODELS = ["fast", "smart"]
@@ -148,6 +158,107 @@ async def spend(client: httpx.AsyncClient) -> list[str]:
     return lines
 
 
+async def budget_check(client: httpx.AsyncClient, *, model: str = "fast", attempts: int = 3) -> str:
+    """Prove the gateway enforces budgets: a throwaway key with a tiny budget must be refused.
+
+    The first call goes through (budgets are checked against the spend so far),
+    a later one must come back as budget_exceeded. Costs a few tokens of Haiku.
+    The throwaway key is made here, never printed, and always deleted.
+    """
+    alias = f"budget-check-{secrets.token_hex(4)}"
+    key = f"sk-{secrets.token_hex(20)}"
+    created = await client.post(
+        "/key/generate", json={"key": key, "key_alias": alias, "max_budget": 0.0000001, "models": MODELS}
+    )
+    if created.status_code != 200:
+        raise GatewayAdminError(f"budget check: creating the throwaway key failed (HTTP {created.status_code}).")
+    try:
+        message = {"model": model, "max_tokens": 5, "messages": [{"role": "user", "content": "Say OK."}]}
+        for attempt in range(1, attempts + 1):
+            reply = await client.post("/v1/messages", json=message, headers={"Authorization": f"Bearer {key}"})
+            if reply.status_code == 200:
+                continue
+            if _litellm_error_type(reply) == "budget_exceeded":
+                return f"budget check: call {attempt} was refused with budget_exceeded, as it should be"
+            raise GatewayAdminError(f"budget check: unexpected HTTP {reply.status_code} from the gateway.")
+        raise GatewayAdminError(f"budget check: {attempts} calls went through a tiny budget: budgets are not enforced.")
+    finally:
+        await client.post("/key/delete", json={"key_aliases": [alias]})
+
+
+def _litellm_error_type(response: httpx.Response) -> str:
+    try:
+        error = response.json().get("error") or {}
+    except ValueError:
+        return ""
+    return str(error.get("litellm_error_type", "")) if isinstance(error, dict) else ""
+
+
+DB_ROLE_SETUP = [
+    # A login role with no special powers; created once, its password reset on every run (rotation).
+    "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'litellm') THEN "
+    "CREATE ROLE litellm LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE; END IF; END $$",
+    None,  # ALTER ROLE ... PASSWORD, built with a quoted literal below
+    # The schema belongs to the master user; LiteLLM may only use it and create its tables there.
+    # (On RDS the master user is not a superuser, so it can't hand the schema itself to another role.)
+    "CREATE SCHEMA IF NOT EXISTS litellm",
+    "GRANT USAGE, CREATE ON SCHEMA litellm TO litellm",
+    "ALTER ROLE litellm SET search_path = litellm",
+]
+
+
+def db_setup_statements(password: str) -> list[sql.Composable]:
+    statements: list[sql.Composable] = []
+    for text in DB_ROLE_SETUP:
+        if text is None:
+            statements.append(sql.SQL("ALTER ROLE litellm WITH LOGIN PASSWORD {}").format(sql.Literal(password)))
+        else:
+            statements.append(sql.SQL(text))  # fixed text, no user input
+    return statements
+
+
+# Serialises db-setup when two gateway tasks start at once (ha = true): concurrent
+# ALTER ROLE / GRANT on one role fail with "tuple concurrently updated".
+DB_SETUP_LOCK_ID = 4_220_013  # next to the app's schema locks (4_220_011, 4_220_012)
+
+
+def db_setup(conn: Any, password: str) -> None:
+    """Create or refresh LiteLLM's role and schema. Safe to run on every gateway start."""
+    conn.execute("SELECT pg_advisory_lock(%s)", (DB_SETUP_LOCK_ID,))
+    try:
+        for statement in db_setup_statements(password):
+            conn.execute(statement)
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(%s)", (DB_SETUP_LOCK_ID,))
+
+
+def _db_setup_from_env() -> str:
+    import psycopg
+
+    names = ("DB_HOST", "DB_NAME", "DB_USER", "DB_PASSWORD", "LITELLM_DB_PASSWORD")
+    values = {name: os.environ.get(name, "") for name in names}
+    missing = [name for name, value in values.items() if not value]
+    if missing:
+        raise GatewayAdminError("db-setup: missing " + ", ".join(missing) + " (values are never printed).")
+    if len(values["LITELLM_DB_PASSWORD"]) < MIN_KEY_LENGTH:
+        raise GatewayAdminError(f"db-setup: LITELLM_DB_PASSWORD is shorter than {MIN_KEY_LENGTH} characters.")
+    try:
+        with psycopg.connect(
+            host=values["DB_HOST"],
+            port=os.environ.get("DB_PORT", "5432"),
+            dbname=values["DB_NAME"],
+            user=values["DB_USER"],
+            password=values["DB_PASSWORD"],
+            sslmode=os.environ.get("DB_SSLMODE", "require"),
+            connect_timeout=15,
+            autocommit=True,
+        ) as conn:
+            db_setup(conn, values["LITELLM_DB_PASSWORD"])
+    except psycopg.Error as exc:
+        raise GatewayAdminError(f"db-setup: the database refused or failed ({type(exc).__name__}).") from None
+    return "db-setup: role litellm and schema litellm are ready"
+
+
 async def _main(command: str) -> list[str]:
     url = os.environ.get("LLM_GATEWAY_URL", "")
     master = os.environ.get("LLM_GATEWAY_MASTER_KEY", "")
@@ -157,16 +268,19 @@ async def _main(command: str) -> list[str]:
     async with httpx.AsyncClient(base_url=url, headers=headers, timeout=30) as client:
         if command == "bootstrap":
             return await bootstrap(client, consumers_from_env())
+        if command == "budget-check":
+            return [await budget_check(client)]
         return await spend(client)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 1 or args[0] not in ("bootstrap", "spend"):
-        print("usage: python -m tripmate.gateway_admin bootstrap|spend", file=sys.stderr)
+    commands = ("bootstrap", "spend", "budget-check", "db-setup")
+    if len(args) != 1 or args[0] not in commands:
+        print("usage: python -m tripmate.gateway_admin " + "|".join(commands), file=sys.stderr)
         return 2
     try:
-        lines = asyncio.run(_main(args[0]))
+        lines = [_db_setup_from_env()] if args[0] == "db-setup" else asyncio.run(_main(args[0]))
     except GatewayAdminError as exc:
         print(f"gateway_admin: {exc}", file=sys.stderr)
         return 1

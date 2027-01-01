@@ -162,3 +162,131 @@ def test_consumers_from_env_refuses_short_or_missing_keys(monkeypatch):
 
     assert "LLM_GATEWAY_WORKER_KEY" in str(info.value) or "LLM_GATEWAY_EVALS_KEY" in str(info.value)
     assert "sk-too-short" not in str(info.value)
+
+
+def _anthropic_reply():
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "fast",
+        "content": [{"type": "text", "text": "OK"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 10, "output_tokens": 2},
+    }
+
+
+def test_budget_check_passes_when_the_gateway_refuses():
+    from tripmate.gateway_admin import budget_check
+
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/key/generate":
+            body = json.loads(request.content)
+            assert body["max_budget"] < 0.001 and body["key_alias"].startswith("budget-check-")
+            return httpx.Response(200, json={"key_alias": body["key_alias"]})
+        if request.url.path == "/v1/messages":
+            if calls.count("/v1/messages") == 1:
+                return httpx.Response(200, json=_anthropic_reply())
+            return httpx.Response(
+                422,
+                json={
+                    "error": {
+                        "message": "Budget has been exceeded! (sk-...abcd)",
+                        "litellm_error_type": "budget_exceeded",
+                    }
+                },
+            )
+        assert request.url.path == "/key/delete"
+        return httpx.Response(200, json={"deleted_keys": ["x"]})
+
+    line = _run(handler, budget_check)
+
+    assert "refused" in line and "budget_exceeded" in line and "sk-" not in line
+    assert calls == ["/key/generate", "/v1/messages", "/v1/messages", "/key/delete"]
+
+
+def test_budget_check_fails_when_budgets_are_not_enforced():
+    from tripmate.gateway_admin import budget_check
+
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/v1/messages":
+            return httpx.Response(200, json=_anthropic_reply())
+        return httpx.Response(200, json={})
+
+    with pytest.raises(GatewayAdminError) as info:
+        _run(handler, budget_check)
+
+    assert "not enforced" in str(info.value)
+    assert calls[-1] == "/key/delete"  # the throwaway key is always removed
+
+
+# ---- db-setup: LiteLLM gets its own Postgres role, limited to schema "litellm" ----
+import os  # noqa: E402
+
+PG = os.environ.get("TRIPMATE_TEST_PG", "")
+needs_pg = pytest.mark.skipif(not PG, reason="set TRIPMATE_TEST_PG to a throwaway Postgres to run")
+
+
+def test_db_setup_statements_create_a_limited_role():
+    from tripmate.gateway_admin import db_setup_statements
+
+    rendered = [s.as_string() for s in db_setup_statements("pa'ss")]
+    text = "\n".join(rendered)
+    assert "CREATE ROLE litellm" in text and "NOSUPERUSER" in text
+    assert "PASSWORD 'pa''ss'" in text  # quoted as a literal, never pasted in raw
+    assert "CREATE SCHEMA IF NOT EXISTS litellm" in text
+    assert "GRANT USAGE, CREATE ON SCHEMA litellm TO litellm" in text
+    assert "ALTER ROLE litellm SET search_path = litellm" in text
+
+
+@needs_pg
+def test_db_setup_role_can_use_its_schema_but_not_the_apps_tables():
+    import psycopg
+
+    from tripmate.gateway_admin import db_setup
+
+    with psycopg.connect(PG, autocommit=True) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS public.gateway_isolation_probe (id int)")
+        db_setup(conn, "litellm-test-password-123")
+        db_setup(conn, "litellm-test-password-123")  # idempotent
+        params = psycopg.conninfo.conninfo_to_dict(PG)
+    params.update(user="litellm", password="litellm-test-password-123")
+    with psycopg.connect(**params, autocommit=True) as role:
+        role.execute("CREATE TABLE IF NOT EXISTS litellm.probe (id int)")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            role.execute("SELECT * FROM public.gateway_isolation_probe")
+
+
+@needs_pg
+def test_db_setup_is_safe_when_two_gateway_tasks_start_together():
+    import threading
+
+    import psycopg
+
+    from tripmate.gateway_admin import db_setup
+
+    with psycopg.connect(PG, autocommit=True) as conn:  # start from nothing
+        conn.execute("DROP SCHEMA IF EXISTS litellm CASCADE")
+        conn.execute("DROP ROLE IF EXISTS litellm")
+    errors = []
+
+    def start():
+        try:
+            with psycopg.connect(PG, autocommit=True) as conn:
+                db_setup(conn, "litellm-test-password-123")
+        except Exception as exc:  # noqa: BLE001 - the test records any failure
+            errors.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=start) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []

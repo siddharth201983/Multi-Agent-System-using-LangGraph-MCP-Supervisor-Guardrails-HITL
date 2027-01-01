@@ -180,7 +180,7 @@ resource "aws_ecs_service" "worker" {
 
   network_configuration {
     subnets          = aws_subnet.private[*].id
-    security_groups  = [aws_security_group.app.id]
+    security_groups  = [aws_security_group.worker.id]
     assign_public_ip = false
   }
 

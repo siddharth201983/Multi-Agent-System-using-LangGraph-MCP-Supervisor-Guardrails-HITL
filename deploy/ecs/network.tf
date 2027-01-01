@@ -131,7 +131,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_api" {
 
 resource "aws_security_group" "app" {
   name        = "${local.name}-app"
-  description = "API and worker tasks"
+  description = "API tasks"
   vpc_id      = aws_vpc.main.id
 }
 
@@ -146,7 +146,7 @@ resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
 
 resource "aws_vpc_security_group_egress_rule" "app_https" {
   security_group_id = aws_security_group.app.id
-  description       = "HTTPS out: AWS APIs, ECR and the three tool APIs"
+  description       = "HTTPS out: AWS APIs and ECR"
   cidr_ipv4         = "0.0.0.0/0"
   from_port         = 443
   to_port           = 443
@@ -170,7 +170,7 @@ resource "aws_security_group" "db" {
 
 resource "aws_vpc_security_group_ingress_rule" "db_from_app" {
   security_group_id            = aws_security_group.db.id
-  description                  = "From the API and worker tasks"
+  description                  = "From the API tasks"
   referenced_security_group_id = aws_security_group.app.id
   from_port                    = 5432
   to_port                      = 5432
@@ -183,33 +183,68 @@ resource "aws_security_group" "endpoints" {
   vpc_id      = aws_vpc.main.id
 }
 
-resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
+resource "aws_vpc_security_group_ingress_rule" "endpoints_from_worker" {
   security_group_id            = aws_security_group.endpoints.id
-  description                  = "HTTPS from the tasks"
-  referenced_security_group_id = aws_security_group.app.id
+  description                  = "HTTPS from the worker tasks (ApplyGuardrail)"
+  referenced_security_group_id = aws_security_group.worker.id
   from_port                    = 443
   to_port                      = 443
   ip_protocol                  = "tcp"
 }
 
-# ---------------- the LLM gateway: reachable only from the app tasks ----------------
-resource "aws_security_group" "gateway" {
-  name        = "${local.name}-gateway"
-  description = "LLM gateway: port 4000 from the app tasks only"
+# ---------------- worker tasks and the one-off tasks (eval job, gateway admin) ----------------
+# Kept apart from the API tasks: only these may reach the LLM gateway.
+resource "aws_security_group" "worker" {
+  name        = "${local.name}-worker"
+  description = "Worker tasks and the one-off tasks (eval job, gateway admin)"
   vpc_id      = aws_vpc.main.id
 }
 
-resource "aws_vpc_security_group_ingress_rule" "gateway_from_app" {
+resource "aws_vpc_security_group_egress_rule" "worker_https" {
+  security_group_id = aws_security_group.worker.id
+  description       = "HTTPS out: AWS APIs, ECR and the three tool APIs"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "worker_to_db" {
+  security_group_id            = aws_security_group.worker.id
+  description                  = "To PostgreSQL"
+  referenced_security_group_id = aws_security_group.db.id
+  from_port                    = 5432
+  to_port                      = 5432
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_worker" {
+  security_group_id            = aws_security_group.db.id
+  description                  = "From the worker tasks"
+  referenced_security_group_id = aws_security_group.worker.id
+  from_port                    = 5432
+  to_port                      = 5432
+  ip_protocol                  = "tcp"
+}
+
+# ---------------- the LLM gateway: reachable only from the worker security group ----------------
+resource "aws_security_group" "gateway" {
+  name        = "${local.name}-gateway"
+  description = "LLM gateway: port 4000 from the worker security group only"
+  vpc_id      = aws_vpc.main.id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "gateway_from_worker" {
   security_group_id            = aws_security_group.gateway.id
-  description                  = "From the worker and the eval job"
-  referenced_security_group_id = aws_security_group.app.id
+  description                  = "From the worker, the eval job and the gateway admin task"
+  referenced_security_group_id = aws_security_group.worker.id
   from_port                    = 4000
   to_port                      = 4000
   ip_protocol                  = "tcp"
 }
 
-resource "aws_vpc_security_group_egress_rule" "app_to_gateway" {
-  security_group_id            = aws_security_group.app.id
+resource "aws_vpc_security_group_egress_rule" "worker_to_gateway" {
+  security_group_id            = aws_security_group.worker.id
   description                  = "To the LLM gateway"
   referenced_security_group_id = aws_security_group.gateway.id
   from_port                    = 4000
