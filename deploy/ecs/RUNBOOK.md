@@ -84,7 +84,8 @@ terraform plan -out=tripmate.plan
 
 Review before applying:
 
-- About 60 to add, **0 to change, 0 to destroy**.
+- 65 to add at test size (67 with `alarm_email` set, 2 more with `ha = true`;
+  step 3 already made 2), **0 to change, 0 to destroy**.
 - `aws_db_instance.main`: `multi_az = false`, `db.t4g.micro`, no password
   anywhere (RDS manages it in Secrets Manager).
 - `aws_lb.internal`: `internal = true`.

@@ -4,7 +4,7 @@ Deploy, test, then **destroy as soon as you're done**. Every command runs from
 your own terminal; nothing here touches any account except the one step 1
 prints. Commands are one per line, no placeholders to fill in.
 
-What gets created (about 45 resources, region `us-east-1`): CloudFront + WAF +
+What gets created (58 resources, region `us-east-1`): CloudFront + WAF +
 S3 (UI), Cognito, API Gateway HTTP API + the BFF Lambda + a DynamoDB table,
 the AgentCore Runtime (agent container from ECR) with a pinned `prod`
 endpoint, AgentCore Memory, AgentCore Gateway with three tool targets, three
@@ -88,7 +88,7 @@ terraform plan -out=tripmate.plan
 
 Review before applying:
 
-- About 45 to add, **0 to change, 0 to destroy**.
+- 56 to add (step 3 already made the other 2), **0 to change, 0 to destroy**.
 - The runtime's image ends in `:v1`, and the endpoint is named `prod`.
 - The three `api_key_wo` values show as write-only, never as text.
 - Nothing outside the `tripmate-` names.
