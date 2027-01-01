@@ -44,7 +44,7 @@ from langgraph.types import Command, RetryPolicy, interrupt
 
 from tripmate import guardrails
 from tripmate.guardrails import UNTRUSTED_DATA_NOTE, neutralise_tags, untrusted
-from tripmate.llm import LLMResult, fast_model, get_llm, smart_model
+from tripmate.llm import LLMAccessDenied, LLMResult, fast_model, get_llm, smart_model
 from tripmate.routing import (
     PARALLEL_SPECIALISTS,
     ROUTE_TOOL,
@@ -227,6 +227,8 @@ async def supervisor_agent(state: TravelState) -> dict[str, Any]:
         )
         results.append(result)
         plan = plan_from_tool_input(result.tool_input or {})
+    except LLMAccessDenied:
+        raise
     except Exception as exc:
         log.warning("supervisor_fallback", extra={"error": f"{type(exc).__name__}: {exc}"[:300]})
         plan = full_plan_fallback()
@@ -295,6 +297,8 @@ async def flight_agent(state: TravelState) -> dict[str, Any]:
     try:
         result = await get_llm().complete(FLIGHT_SYSTEM, prompt, model=fast_model(), max_tokens=900)
         text, usage = result.text, _usage([result])
+    except LLMAccessDenied:
+        raise
     except Exception as exc:
         log.warning("agent_model_error", extra={"node": "flight_agent", "error": f"{type(exc).__name__}"})
         text, usage = "Flight guidance is unavailable right now.", {}
@@ -379,6 +383,8 @@ async def weather_agent(state: TravelState) -> dict[str, Any]:
         try:
             city, result = await extract_destination(state["user_query"])
             usage = _usage([result])
+        except LLMAccessDenied:
+            raise
         except Exception as exc:
             log.warning("destination_extraction_failed", extra={"error": type(exc).__name__})
 
@@ -456,6 +462,8 @@ async def budget_agent(state: TravelState) -> dict[str, Any]:
     try:
         result = await get_llm().complete(BUDGET_SYSTEM, prompt, model=fast_model(), max_tokens=900)
         text, usage = result.text, _usage([result])
+    except LLMAccessDenied:
+        raise
     except Exception as exc:
         log.warning("agent_model_error", extra={"node": "budget_agent", "error": type(exc).__name__})
         text, usage = "Budget analysis is unavailable right now.", {}
@@ -530,6 +538,8 @@ async def itinerary_agent(state: TravelState) -> dict[str, Any]:
         fallback_used = result.fallback_from is not None
         text = (FALLBACK_NOTE + result.text) if fallback_used else result.text
         usage = _usage([result])
+    except LLMAccessDenied:
+        raise
     except Exception as exc:
         log.warning("agent_model_error", extra={"node": "itinerary_agent", "error": type(exc).__name__})
         text, usage = "The draft itinerary couldn't be generated. Please try again.", {}
@@ -600,6 +610,8 @@ async def critic_agent(state: TravelState) -> dict[str, Any]:
             model=fast_model(),
             max_tokens=400,
         )
+    except LLMAccessDenied:
+        raise
     except Exception as exc:
         # The critic is a quality check, not a safety check, and a human
         # reviews the draft next anyway: if it fails, carry on without it.
@@ -758,6 +770,8 @@ async def final_agent(state: TravelState) -> dict[str, Any]:
             state.get("hotel_sources") or []
         )
         usage = _usage([result])
+    except LLMAccessDenied:
+        raise
     except Exception as exc:
         log.warning("agent_model_error", extra={"node": "final_agent", "error": type(exc).__name__})
         text, usage = "The final plan couldn't be generated. Please try again.", {}
@@ -787,6 +801,8 @@ def degrade(result_key: str, message: str, next_node: str) -> Any:
     """An error handler: record the failure, write a stand-in result, move on."""
 
     def handler(state: TravelState, error: NodeError) -> Command:
+        if isinstance(error.error, LLMAccessDenied):
+            raise error.error  # a stand-in can't fix a rejected key or a spent budget: fail the run
         log.warning("node_failed_degraded", extra={"node": error.node, "error": type(error.error).__name__})
         return Command(
             update={

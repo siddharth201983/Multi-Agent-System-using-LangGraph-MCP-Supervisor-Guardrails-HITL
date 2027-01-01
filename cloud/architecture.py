@@ -567,7 +567,7 @@ q_ci = f.step("CI on every pull request")
 q_ship = f.step("Build and ship with the runbooks")
 with diagram(f, ranksep="1.1"):
     q_dev = User("Developer", nodeid="q_developer")
-    pytest_n = Python("pytest · 226 tests\nfake model + tools · real Postgres", nodeid="q_pytest")
+    pytest_n = Python("pytest · 233 tests\nfake model + tools · real Postgres", nodeid="q_pytest")
     evals = Python("run_evals.py\nguardrail 27 · routing 12 · e2e 4", nodeid="q_evals")
     with Cluster("Amazon Bedrock"):
         q_haiku = Bedrock("Claude Haiku 4.5\nthe app's calls", nodeid="haiku")

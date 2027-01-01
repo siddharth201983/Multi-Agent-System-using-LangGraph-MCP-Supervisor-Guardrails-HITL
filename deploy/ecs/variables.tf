@@ -109,7 +109,7 @@ variable "gateway_image_tag" {
 
 variable "gateway_keys_version" {
   type        = number
-  description = "Bump to rotate the gateway's master and virtual keys; then run the bootstrap task again."
+  description = "Bump to rotate every gateway key at once. Set it in gateway.auto.tfvars, never as -var, then follow RUNBOOK.md (rotating the keys)."
   default     = 1
 }
 

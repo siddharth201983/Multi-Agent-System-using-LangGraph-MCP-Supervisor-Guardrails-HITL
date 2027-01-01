@@ -28,6 +28,7 @@ from langgraph.types import Command
 
 from tripmate.checkpoint import thread_config
 from tripmate.graph import build_graph, initial_state, interrupt_payload, serialize_result
+from tripmate.llm import LLMAccessDenied
 from tripmate.logs import bind_run
 from tripmate.runs import TERMINAL, Job, RunStore
 
@@ -124,6 +125,11 @@ async def execute_job(job: Job, store: RunStore, runner: GraphRunner) -> None:
                     "output_tokens": values.get("output_tokens", 0),
                 },
             )
+        except LLMAccessDenied as exc:
+            # The gateway refused this consumer (unknown key, spent budget): say so
+            # on the run. The message is ours and carries no secret.
+            log.error("run_failed_llm_access", extra={"error": type(exc).__name__, "job": job.kind})
+            await store.update(job.run_id, status="failed", error=str(exc), updated_at=time.time())
         except Exception as exc:
             reference = uuid.uuid4().hex[:8]
             log.error("run_failed", exc_info=exc, extra={"reference": reference, "job": job.kind})

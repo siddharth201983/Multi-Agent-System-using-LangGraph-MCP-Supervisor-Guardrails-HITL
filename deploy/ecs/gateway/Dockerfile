@@ -4,7 +4,10 @@
 FROM ghcr.io/berriai/litellm-database@sha256:d8cd8c5b8bde7e3959b22f5adbd5492d5a12be143173ebb1c7a4f30d07028005
 
 # Use the price list bundled in the image: no download from GitHub at start-up.
-ENV LITELLM_LOCAL_MODEL_COST_MAP=True
+# Admin UI sign-in off (LiteLLM 1.110.4 still serves the static page; the admin API
+# stays, behind the master key, for the bootstrap task).
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True \
+    DISABLE_ADMIN_UI=True
 
 COPY config.yaml /app/config.yaml
 COPY entrypoint.py /app/gateway_entrypoint.py

@@ -292,7 +292,7 @@ DETAILS = {
                   "x": ["A variable already set in the shell wins over [[.env]] (for example [[AWS_PROFILE]])."]},
 
     # ------------------------------------------------------------------ quality nodes
-    "q_pytest": {"t": "pytest: 226 tests", "w": "The graph (parallel branches, critic, fallback, degrade, resume), guardrails, routing, runs and quotas, auth, the API, the three entry points, the tool layer, the UI's CSP rules and the LLM gateway (client, key admin, database role, image config).",
+    "q_pytest": {"t": "pytest: 233 tests", "w": "The graph (parallel branches, critic, fallback, degrade, resume), guardrails, routing, runs and quotas, auth, the API, the three entry points, the tool layer, the UI's CSP rules and the LLM gateway (client, key admin, database role, image config).",
                  "st": BUILT, "c": "tests/ · tripmate/testing.py",
                  "f": ["Fake model and fake tools: no AWS, no keys.",
                        "Four tests run against a real Postgres when [[TRIPMATE_TEST_PG]] is set (CI starts one)."]},

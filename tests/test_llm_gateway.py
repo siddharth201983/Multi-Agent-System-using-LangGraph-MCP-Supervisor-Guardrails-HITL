@@ -12,7 +12,7 @@ import anthropic
 import httpx2
 import pytest
 
-from tripmate.llm import BedrockLLM, GatewayLLM, LLMError, LLMUnavailable, make_llm
+from tripmate.llm import BedrockLLM, GatewayLLM, LLMBudgetExhausted, LLMError, LLMKeyRejected, LLMUnavailable, make_llm
 from tripmate.routing import ROUTE_TOOL
 from tripmate.settings import Settings
 
@@ -126,7 +126,7 @@ def test_gateway_401_is_clear_error():
     with pytest.raises(LLMError) as info:
         asyncio.run(_gateway(handler).complete("s", "p", model="smart"))
 
-    assert not isinstance(info.value, LLMUnavailable)
+    assert isinstance(info.value, LLMKeyRejected) and not isinstance(info.value, LLMUnavailable)
     assert "rejected the key" in str(info.value)
     assert "sk-" not in str(info.value)
 
@@ -143,7 +143,7 @@ def test_gateway_budget_exceeded_is_not_unavailable():
     with pytest.raises(LLMError) as info:
         asyncio.run(_gateway(handler).complete("s", "p", model="smart"))
 
-    assert not isinstance(info.value, LLMUnavailable)
+    assert isinstance(info.value, LLMBudgetExhausted) and not isinstance(info.value, LLMUnavailable)
     assert "budget exhausted" in str(info.value)
     assert "sk-" not in str(info.value)  # the gateway's text carries a key tail: never pass it on
 

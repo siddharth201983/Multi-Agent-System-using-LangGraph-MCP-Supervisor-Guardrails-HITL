@@ -1,7 +1,7 @@
 """Start LiteLLM with a database URL built from the parts ECS injects.
 
-RDS manages the database password in a JSON secret; ECS injects its fields one
-by one (DB_USER, DB_PASSWORD). LiteLLM wants one DATABASE_URL, so this builds
+ECS injects the database parts one by one (DB_HOST, DB_NAME, DB_USER,
+DB_PASSWORD, DB_SSLMODE). LiteLLM wants one DATABASE_URL, so this builds
 it, percent-encoding the password (RDS passwords can contain @ : / ? #), puts
 LiteLLM's tables in their own schema, asks for TLS (RDS PostgreSQL 15+ refuses
 plain connections), and then hands over to LiteLLM.

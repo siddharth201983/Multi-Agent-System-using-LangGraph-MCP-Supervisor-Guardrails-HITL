@@ -240,3 +240,13 @@ def test_tripmate_region_wins_over_the_platform_variables(monkeypatch):
     monkeypatch.setenv("AWS_REGION", "eu-west-1")
     monkeypatch.setenv("TRIPMATE_AWS_REGION", "us-east-1")
     assert Settings(_env_file=None).aws_region == "us-east-1"
+
+
+def test_redact_removes_gateway_keys_and_their_masked_tails():
+    """LiteLLM keys are sk-...; its error text even carries a masked tail like (sk-...z7OA)."""
+    from tripmate.logs import redact
+
+    full = redact("calling with sk-0123456789abcdefghij0123456789abcdefgh failed")
+    masked = redact("Budget has been exceeded! Key=tripmate-worker (sk-...z7OA) Current cost: 5.01")
+    assert "0123456789abcdef" not in full
+    assert "z7OA" not in masked

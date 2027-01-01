@@ -35,12 +35,16 @@ import asyncio
 import os
 import secrets
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from psycopg import sql
 from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from tripmate.llm import SupportsComplete
 
 MODELS = ["fast", "smart"]
 BUDGET_DURATION = "1d"
@@ -158,13 +162,23 @@ async def spend(client: httpx.AsyncClient) -> list[str]:
     return lines
 
 
-async def budget_check(client: httpx.AsyncClient, *, model: str = "fast", attempts: int = 3) -> str:
+async def budget_check(
+    client: httpx.AsyncClient,
+    *,
+    model: str = "fast",
+    attempts: int = 3,
+    make_client: Callable[[str], SupportsComplete] | None = None,
+) -> str:
     """Prove the gateway enforces budgets: a throwaway key with a tiny budget must be refused.
 
-    The first call goes through (budgets are checked against the spend so far),
-    a later one must come back as budget_exceeded. Costs a few tokens of Haiku.
-    The throwaway key is made here, never printed, and always deleted.
+    The probe goes through the app's own GatewayLLM, so it also proves the app
+    turns the refusal into LLMBudgetExhausted. The first call goes through
+    (budgets are checked against the spend so far), a later one must be
+    refused. Costs a few tokens of Haiku. The throwaway key is made here, never
+    printed, and always deleted.
     """
+    from tripmate.llm import GatewayLLM, LLMBudgetExhausted, LLMError
+
     alias = f"budget-check-{secrets.token_hex(4)}"
     key = f"sk-{secrets.token_hex(20)}"
     created = await client.post(
@@ -173,14 +187,14 @@ async def budget_check(client: httpx.AsyncClient, *, model: str = "fast", attemp
     if created.status_code != 200:
         raise GatewayAdminError(f"budget check: creating the throwaway key failed (HTTP {created.status_code}).")
     try:
-        message = {"model": model, "max_tokens": 5, "messages": [{"role": "user", "content": "Say OK."}]}
+        gateway = make_client(key) if make_client else GatewayLLM(base_url=str(client.base_url), api_key=key)
         for attempt in range(1, attempts + 1):
-            reply = await client.post("/v1/messages", json=message, headers={"Authorization": f"Bearer {key}"})
-            if reply.status_code == 200:
-                continue
-            if _litellm_error_type(reply) == "budget_exceeded":
+            try:
+                await gateway.complete("Reply with one word.", "Say OK.", model=model, max_tokens=5)
+            except LLMBudgetExhausted:
                 return f"budget check: call {attempt} was refused with budget_exceeded, as it should be"
-            raise GatewayAdminError(f"budget check: unexpected HTTP {reply.status_code} from the gateway.")
+            except LLMError as exc:
+                raise GatewayAdminError(f"budget check: the gateway failed the call ({type(exc).__name__}).") from None
         raise GatewayAdminError(f"budget check: {attempts} calls went through a tiny budget: budgets are not enforced.")
     finally:
         await client.post("/key/delete", json={"key_aliases": [alias]})

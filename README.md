@@ -58,7 +58,7 @@ self-contained file).
 | [One request, end to end](cloud/out/tripmate-03-e2e.png) | 202 and a background job, three tool calls at once, polling, checkpoint, resume |
 | [Guardrail layers](cloud/out/tripmate-04-guardrail.png) | Rules, Bedrock Guardrails at a pinned version, classifier, fail-closed paths, untrusted tool data, output check, DOMPurify + CSP |
 | [Identity and secrets](cloud/out/tripmate-05-identity.png) | Sign-in and run ownership, the IAM user and roles, least-privilege policies, write-only secrets, the MCP environment allowlist |
-| [Tests, evals and delivery](cloud/out/tripmate-06-quality.png) | 226 tests, live evals, the gate, CI, and shipping with the runbooks |
+| [Tests, evals and delivery](cloud/out/tripmate-06-quality.png) | 233 tests, live evals, the gate, CI, and shipping with the runbooks |
 
 The diagrams are code (mingrammer [`diagrams`](https://diagrams.mingrammer.com/)) in `cloud/architecture.py`;
 the step text is in `cloud/steps.py` and the box details in `cloud/details.py`. To rebuild:
@@ -106,7 +106,7 @@ siblings were running**; 1.3.6 does, and a test pins it.
 | Supply chain | `uvx` downloaded and ran the latest `aviationstack-mcp` on every start | Pinned (1.8.1) and installed at image build time; CDN scripts replaced by vendored, integrity-checked copies | Code you didn't write shouldn't change under you at run time. |
 | TLS | Forced certifi's CA bundle | Uses `SSL_CERT_FILE` or the OS trust store | Forcing certifi breaks behind TLS-inspecting corporate proxies. |
 | Bugs | `extract_destination` never returned its value, so weather always got `None` | Fixed; the supervisor's extracted destination is reused | One fewer model call per weather lookup. |
-| Quality | No tests, no evals | 226 tests and three eval suites with a gate | Changes to prompts or models are measured, not guessed. |
+| Quality | No tests, no evals | 233 tests and three eval suites with a gate | Changes to prompts or models are measured, not guessed. |
 
 ## The guardrail
 
@@ -185,7 +185,7 @@ AviationStack and OpenWeatherMap.
 3. **Run.**
 
    ```bash
-   .venv/bin/python -m pytest                                   # 226 tests; 6 need TRIPMATE_TEST_PG
+   .venv/bin/python -m pytest                                   # 233 tests; 6 need TRIPMATE_TEST_PG
    .venv/bin/uvicorn --factory tripmate.api:create_app --reload  # web UI at http://127.0.0.1:8000
    ```
 
@@ -291,7 +291,7 @@ guardrail version, give every role only what it uses, and use immutable image ta
 | `deploy/` | Terraform for both plans, shared modules and the runbooks; `deploy/ecs/gateway/` is the LLM gateway image |
 | `docker-compose.gateway.yml` | Local rehearsal of the LLM gateway |
 | `docs/design/` | Design and plan for the LLM gateway |
-| `evals/`, `tests/` | Eval datasets and runner; 226 tests (six need a Postgres) |
+| `evals/`, `tests/` | Eval datasets and runner; 233 tests (six need a Postgres) |
 | `cloud/` | The architecture diagrams as code |
 
 ## Next steps

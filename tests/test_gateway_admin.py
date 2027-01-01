@@ -177,51 +177,76 @@ def _anthropic_reply():
     }
 
 
+def _model_client(model_handler, seen_keys):
+    """GatewayLLM with the throwaway key, its HTTP replaced: the probe goes through the app's own client."""
+    import anthropic
+    import httpx2
+
+    from tripmate.llm import GatewayLLM
+
+    def make(key):
+        seen_keys.append(key)
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(model_handler))
+        return GatewayLLM(
+            client=anthropic.AsyncAnthropic(
+                base_url="http://gateway.test:4000", api_key=key, http_client=http, max_retries=0
+            )
+        )
+
+    return make
+
+
 def test_budget_check_passes_when_the_gateway_refuses():
+    import httpx2
+
     from tripmate.gateway_admin import budget_check
 
-    calls = []
+    calls, keys = [], []
 
-    def handler(request):
+    def admin(request):
         calls.append(request.url.path)
         if request.url.path == "/key/generate":
             body = json.loads(request.content)
             assert body["max_budget"] < 0.001 and body["key_alias"].startswith("budget-check-")
             return httpx.Response(200, json={"key_alias": body["key_alias"]})
-        if request.url.path == "/v1/messages":
-            if calls.count("/v1/messages") == 1:
-                return httpx.Response(200, json=_anthropic_reply())
-            return httpx.Response(
-                422,
-                json={
-                    "error": {
-                        "message": "Budget has been exceeded! (sk-...abcd)",
-                        "litellm_error_type": "budget_exceeded",
-                    }
-                },
-            )
         assert request.url.path == "/key/delete"
         return httpx.Response(200, json={"deleted_keys": ["x"]})
 
-    line = _run(handler, budget_check)
+    def model(request):
+        calls.append(request.url.path)
+        if calls.count("/v1/messages") == 1:
+            return httpx2.Response(200, json=_anthropic_reply())
+        return httpx2.Response(
+            422,
+            json={
+                "error": {"message": "Budget has been exceeded! (sk-...abcd)", "litellm_error_type": "budget_exceeded"}
+            },
+        )
+
+    line = _run(admin, lambda c: budget_check(c, make_client=_model_client(model, keys)))
 
     assert "refused" in line and "budget_exceeded" in line and "sk-" not in line
     assert calls == ["/key/generate", "/v1/messages", "/v1/messages", "/key/delete"]
+    assert len(keys) == 1 and keys[0].startswith("sk-")  # the throwaway key, made here and never printed
 
 
 def test_budget_check_fails_when_budgets_are_not_enforced():
+    import httpx2
+
     from tripmate.gateway_admin import budget_check
 
-    calls = []
+    calls, keys = [], []
 
-    def handler(request):
+    def admin(request):
         calls.append(request.url.path)
-        if request.url.path == "/v1/messages":
-            return httpx.Response(200, json=_anthropic_reply())
         return httpx.Response(200, json={})
 
+    def model(request):
+        calls.append(request.url.path)
+        return httpx2.Response(200, json=_anthropic_reply())
+
     with pytest.raises(GatewayAdminError) as info:
-        _run(handler, budget_check)
+        _run(admin, lambda c: budget_check(c, make_client=_model_client(model, keys)))
 
     assert "not enforced" in str(info.value)
     assert calls[-1] == "/key/delete"  # the throwaway key is always removed

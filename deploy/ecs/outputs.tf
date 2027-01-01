@@ -54,7 +54,7 @@ output "size" {
 
 # ---- for `aws ecs run-task` (RUNBOOK.md): the one-off tasks run in the private subnets ----
 output "gateway_url" {
-  description = "Private: reachable only from the app security group"
+  description = "Private: reachable only from the worker security group"
   value       = local.gateway_url
 }
 

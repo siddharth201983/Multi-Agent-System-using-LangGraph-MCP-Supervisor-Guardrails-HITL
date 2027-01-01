@@ -186,8 +186,12 @@ Logs (JSON, one `run_id` per run):
 ```bash
 aws logs tail "$(terraform output -raw api_log_group)" --since 30m
 aws logs tail "$(terraform output -raw worker_log_group)" --since 30m
-aws logs tail "$(terraform output -raw gateway_log_group)" --since 30m
+GL="$(terraform output -raw gateway_log_group)"
+aws logs tail "$GL" --since 30m | sed -E 's/sk-[^ "]*/sk-[hidden]/g'
 ```
+
+LiteLLM's own log lines can carry a masked key tail (`sk-...` and four
+characters); the `sed` hides it, so no part of a key reaches your terminal.
 
 **The gateway as a platform.** Three one-off tasks, each a few cents or less.
 The eval job is a second consumer with its own key and budget; the routing
@@ -259,9 +263,30 @@ terraform apply -var image_tag=v2
 ```
 
 A new gateway image works the same way: build `deploy/ecs/gateway` with a new
-tag and `terraform apply -var gateway_image_tag=v2`. To rotate the gateway's
-keys, `terraform apply -var gateway_keys_version=2`, then run the bootstrap
-task again (step 5): it replaces each consumer's old key.
+tag and `terraform apply -var gateway_image_tag=v2`. A new app image also
+restarts the gateway, because its `db-init` container runs on the app image.
+
+**Rotating the gateway's keys.** All four values (the master key, both virtual
+keys and LiteLLM's database password) are rewritten whenever
+`gateway_keys_version` changes, and ECS only reads secrets when a task starts.
+So keep the version in a file, never as `-var` (an apply without it would
+change the version back and write new random keys), and restart in order:
+
+```bash
+printf 'gateway_keys_version = 2\n' > gateway.auto.tfvars
+terraform apply
+U=(--cluster "$C" --force-new-deployment --query 'service.status')
+aws ecs update-service "${U[@]}" --service gateway
+aws ecs wait services-stable --cluster "$C" --services gateway
+ARN="$(aws ecs run-task "${RT[@]}" "${Q[@]}" --task-definition "$ADMIN")"
+aws ecs wait tasks-stopped --cluster "$C" --tasks "$ARN"
+aws ecs update-service "${U[@]}" --service worker
+aws ecs wait services-stable --cluster "$C" --services worker
+```
+
+(`C`, `RT`, `Q` and `ADMIN` are from step 5.) Between the bootstrap and the
+worker's restart, runs fail with "LLM gateway rejected the key": rotate when
+nobody is using it.
 
 ECS rolls each service: new tasks must pass the health check before old ones
 stop, and the deployment circuit breaker rolls back a version that keeps
@@ -275,8 +300,8 @@ failing. The worker drains for up to 120 seconds on the way out.
 | Tasks start and stop again | Read the log: `Invalid TripMate settings` names the bad setting; `exec format error` means the image wasn't built for `linux/arm64`. |
 | CloudFront returns 502 or 504 | The API task isn't healthy yet (check step 7), or the VPC origin is still deploying (up to about 10 minutes after create). |
 | The gateway service never becomes stable | Read the gateway log group: the `db-init` stream must end with `role litellm and schema litellm are ready`. "the database refused or failed" there means the master secret or TLS; a `gateway` stream that stops at the migrations means the role. |
-| Plans fail with "LLM gateway rejected the key" | The bootstrap task hasn't run since the keys were (re)written: step 5. |
-| Plans fail with "LLM budget exhausted" | That consumer's daily budget is spent (`spend` shows it). Raise `worker_budget_usd` and run the bootstrap again, or wait for the daily reset. |
+| A plan fails with "LLM gateway rejected the key (HTTP 401)" | The gateway doesn't know the worker's key: the bootstrap task hasn't run since the keys were (re)written (step 5), or the worker started before it (force a new worker deployment). |
+| A plan fails with "LLM budget exhausted for this consumer" | That consumer's daily budget is spent (`spend` shows it). Raise `worker_budget_usd` and run the bootstrap again, or wait for the daily reset. |
 | Plans stay "Working..." for minutes | The worker isn't taking jobs: check its log, and whether a message reached the dead-letter queue (the `dead-letters` alarm). |
 | Plans say "live hotel data unavailable" | The worker can't reach Tavily: the key, or the NAT route. Look for `tool_call_failed` in the worker log. |
 | `docker buildx` fails with SSL errors | The proxy's CA isn't reaching pip: check `echo "$REQUESTS_CA_BUNDLE"` points at the bundle. |

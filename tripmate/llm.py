@@ -53,6 +53,22 @@ class LLMUnavailable(LLMError):
     """
 
 
+class LLMAccessDenied(LLMError):
+    """This consumer may not call models right now (Plan A's LLM gateway said no).
+
+    Never retried, never answered by a fallback model, and never turned into a
+    stand-in result: the run fails with this message, which carries no secret.
+    """
+
+
+class LLMKeyRejected(LLMAccessDenied):
+    """The gateway doesn't know this consumer's key (the bootstrap task hasn't run)."""
+
+
+class LLMBudgetExhausted(LLMAccessDenied):
+    """This consumer's budget at the gateway is spent."""
+
+
 @dataclass(frozen=True)
 class LLMResult:
     text: str
@@ -423,9 +439,9 @@ def _gateway_error(model: str, exc: Any) -> LLMError:
     kind = error.get("litellm_error_type", "") if isinstance(error, dict) else ""
     status = exc.status_code
     if kind == "budget_exceeded":
-        return LLMError("LLM budget exhausted for this consumer; the gateway refused the call.")
+        return LLMBudgetExhausted("LLM budget exhausted for this consumer; the gateway refused the call.")
     if status in (401, 403):
-        return LLMError(f"LLM gateway rejected the key (HTTP {status}).")
+        return LLMKeyRejected(f"LLM gateway rejected the key (HTTP {status}).")
     if status == 429 or status >= 500:
         return LLMUnavailable(f"{model} is unavailable through the LLM gateway (HTTP {status}).")
     return LLMError(f"{model} call failed through the LLM gateway (HTTP {status}).")

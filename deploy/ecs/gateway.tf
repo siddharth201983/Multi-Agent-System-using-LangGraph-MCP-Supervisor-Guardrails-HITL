@@ -90,7 +90,8 @@ resource "aws_service_discovery_private_dns_namespace" "internal" {
 }
 
 resource "aws_service_discovery_service" "litellm" {
-  name = "litellm"
+  name          = "litellm"
+  force_destroy = true # `terraform destroy` needn't wait for ECS to deregister the tasks
 
   dns_config {
     namespace_id   = aws_service_discovery_private_dns_namespace.internal.id
@@ -176,7 +177,7 @@ resource "aws_ecs_task_definition" "gateway" {
         interval    = 15
         timeout     = 5
         retries     = 3
-        startPeriod = 90 # first start runs the database migrations
+        startPeriod = 300 # the maximum: the first start runs 233 database migrations on 0.5 vCPU
       }
       stopTimeout = 30
       logConfiguration = {

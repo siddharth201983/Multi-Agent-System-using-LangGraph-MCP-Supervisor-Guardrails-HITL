@@ -45,6 +45,8 @@ _REDACTIONS = [
     (re.compile(r"(?i)\b(x-api-key|authorization)([\"']?\s*[:=]\s*[\"']?)[^\"'\s,}]+"), r"\1\2[REDACTED]"),
     (re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED]"),
     (re.compile(r"\btvly-[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
+    # LLM gateway keys (sk-...), and the masked tail LiteLLM puts in its errors (sk-...z7OA).
+    (re.compile(r"\bsk-(?:\.\.\.)?[A-Za-z0-9_-]{4,}"), "[REDACTED]"),
 ]
 
 

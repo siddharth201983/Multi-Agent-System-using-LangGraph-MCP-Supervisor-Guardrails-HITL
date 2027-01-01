@@ -78,3 +78,27 @@ def test_entrypoint_refuses_to_start_without_database_parts(monkeypatch):
 
     assert "DB_NAME" in str(info.value) and "DB_USER" in str(info.value)
     assert "never-print-this" not in str(info.value)
+
+
+def test_admin_ui_is_switched_off():
+    """The spec's non-goal: the LiteLLM admin UI is exposed nowhere, not even inside the VPC."""
+    assert "DISABLE_ADMIN_UI=True" in (GATEWAY / "Dockerfile").read_text()
+
+
+def _gateway_tf():
+    return (GATEWAY.parent / "gateway.tf").read_text()
+
+
+def test_first_start_has_room_for_the_database_migrations():
+    """A 90 s start period could trip the circuit breaker on the one-time first deploy (0.5 vCPU, 233 migrations)."""
+    import re
+
+    period = int(re.search(r"startPeriod\s*=\s*(\d+)", _gateway_tf()).group(1))
+    assert period >= 300
+
+
+def test_cloud_map_service_can_be_destroyed_while_ecs_deregisters():
+    import re
+
+    block = re.search(r'resource "aws_service_discovery_service" "litellm" \{(.*?)\n\}', _gateway_tf(), re.S).group(1)
+    assert re.search(r"force_destroy\s*=\s*true", block)

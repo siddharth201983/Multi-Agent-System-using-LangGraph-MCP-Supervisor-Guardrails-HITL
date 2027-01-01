@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from tripmate.llm import LLMRefusal, LLMResult, SupportsComplete, fast_model, parse_json_object
+from tripmate.llm import LLMAccessDenied, LLMRefusal, LLMResult, SupportsComplete, fast_model, parse_json_object
 from tripmate.settings import get_settings
 
 log = logging.getLogger("tripmate.guardrails")
@@ -272,6 +272,8 @@ async def check_input(
             return GuardrailDecision(
                 False, "harmful", "The model declined to process the request.", "llm_classifier", tuple(results)
             )
+        except LLMAccessDenied:
+            raise  # no model can answer for this consumer: fail the run, don't call it a blocked request
         except Exception as exc:
             last_error = f"{type(exc).__name__}: {exc}"
             continue
