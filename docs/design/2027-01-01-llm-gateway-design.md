@@ -159,6 +159,36 @@ credentials. Send the app's real forced-tool request (`ROUTE_TOOL`) through the 
 If any of these fails, the fallback route is LiteLLM's Bedrock pass-through. The spike decides
 which route the build uses.
 
+## Spike result (2027-01-01, local, no AWS calls)
+
+LiteLLM 1.110.4 (`litellm-database:main-stable`, digest
+`sha256:d8cd8c5b8bde7e3959b22f5adbd5492d5a12be143173ebb1c7a4f30d07028005`) with a mock Bedrock
+endpoint and fake credentials.
+
+- **Route: `/v1/messages`.** The forced tool survives. The gateway called Bedrock
+  `InvokeModel` (`/model/us.anthropic.claude-sonnet-4-6/invoke`) with the Anthropic body
+  unchanged, including `tool_choice: {"type": "tool", "name": "route_request"}`. The SDK got a
+  `tool_use` block, `stop_reason: tool_use` and usage. No pass-through route needed.
+- **Who answered: response headers, not the body.** `x-litellm-model-group` names the alias that
+  answered (`smart`, or `fast` after a fallback), `x-litellm-model-name` the model
+  (`bedrock/<model id>`), `x-litellm-attempted-fallbacks` the count. On a fallback the body's
+  `model` field echoed the upstream reply, so it is not reliable.
+- **Errors.** Unknown key: 401 `authentication_error` (`litellm_error_type:
+  token_not_found_in_db`). Budget: 422 `invalid_request_error` (`litellm_error_type:
+  budget_exceeded`). The gateway's messages include a masked key tail (`sk-...` plus 4
+  characters), so the app must never log or re-raise the gateway's text.
+- **Budgets** are checked before each call against the spend so far, so one call can overshoot.
+  Spend reaches Postgres about once a minute; the live figure is in the
+  `x-litellm-key-spend` header.
+- **Prices:** the bundled price list (`LITELLM_LOCAL_MODEL_COST_MAP=True`, no internet) already
+  prices both profiles (USD 0.0018 for 321 in / 45 out tokens on Sonnet 4.6).
+- **Image:** has `linux/arm64`; health at `/health/liveliness` and `/health/readiness`; takes
+  `DATABASE_URL`; database migrations run offline under a lock, so two tasks are safe. It runs as
+  root by default.
+- **Key admin:** `/key/generate` accepts a pre-set key value; a repeated alias returns 400
+  "already exists", and `/key/update` with the key then changes budgets. Admin replies echo the
+  full key, so they are never logged. `/key/list?return_full_object=true` gives alias and spend.
+
 ## Testing
 
 - Unit: `GatewayLLM` against a stubbed HTTP server: request shape, auth header, aliases, fallback
