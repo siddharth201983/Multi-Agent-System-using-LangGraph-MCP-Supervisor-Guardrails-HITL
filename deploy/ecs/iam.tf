@@ -1,7 +1,10 @@
-# Three roles, each with only what it uses:
-#   execution  ECS itself: pull the image, write logs, read the two secrets
+# Roles, each with only what it uses:
+#   execution  ECS itself: pull the images, write logs, read the secrets
 #   api        the API tasks: put jobs on the queue (no Bedrock, no tools)
-#   worker     the worker tasks: Claude, the guardrail, take jobs off the queue
+#   worker     the worker tasks: the guardrail, take jobs off the queue
+#   gateway    the LLM gateway: the ONLY role that may invoke models
+#   evals      the one-off eval job: the guardrail (models go through the gateway)
+# The gateway admin task needs no AWS permissions at all.
 
 data "aws_iam_policy_document" "ecs_tasks_trust" {
   statement {
@@ -36,6 +39,7 @@ data "aws_iam_policy_document" "execution_secrets" {
     resources = [
       aws_db_instance.main.master_user_secret[0].secret_arn,
       aws_secretsmanager_secret.tool_keys.arn,
+      aws_secretsmanager_secret.gateway_keys.arn,
     ]
   }
 }
@@ -74,21 +78,6 @@ resource "aws_iam_role" "worker" {
 
 data "aws_iam_policy_document" "worker" {
   statement {
-    sid       = "InvokeThroughProfiles"
-    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-    resources = local.profile_arns
-  }
-  statement {
-    sid       = "ModelsOnlyViaThoseProfiles"
-    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-    resources = local.model_arns
-    condition {
-      test     = "StringEquals"
-      variable = "bedrock:InferenceProfileArn"
-      values   = local.profile_arns
-    }
-  }
-  statement {
     sid       = "Guardrail"
     actions   = ["bedrock:ApplyGuardrail"]
     resources = [module.guardrail.arn]
@@ -104,4 +93,54 @@ resource "aws_iam_role_policy" "worker" {
   name   = "tripmate-worker"
   role   = aws_iam_role.worker.id
   policy = data.aws_iam_policy_document.worker.json
+}
+
+# ---------------- LLM gateway task role: the only door to the models ----------------
+resource "aws_iam_role" "gateway" {
+  name               = "${local.name}-gateway"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
+}
+
+data "aws_iam_policy_document" "gateway" {
+  statement {
+    sid       = "InvokeThroughProfiles"
+    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = local.profile_arns
+  }
+  statement {
+    sid       = "ModelsOnlyViaThoseProfiles"
+    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = local.model_arns
+    condition {
+      test     = "StringEquals"
+      variable = "bedrock:InferenceProfileArn"
+      values   = local.profile_arns
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "gateway" {
+  name   = "tripmate-gateway"
+  role   = aws_iam_role.gateway.id
+  policy = data.aws_iam_policy_document.gateway.json
+}
+
+# ---------------- eval job task role ----------------
+resource "aws_iam_role" "evals" {
+  name               = "${local.name}-evals"
+  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_trust.json
+}
+
+data "aws_iam_policy_document" "evals" {
+  statement {
+    sid       = "Guardrail"
+    actions   = ["bedrock:ApplyGuardrail"]
+    resources = [module.guardrail.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "evals" {
+  name   = "tripmate-evals"
+  role   = aws_iam_role.evals.id
+  policy = data.aws_iam_policy_document.evals.json
 }

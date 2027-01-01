@@ -3,15 +3,16 @@
 #   browser -> CloudFront (+ WAF) -> VPC origin -> internal ALB (private subnets)
 #              -> API service (FastAPI: UI, sign-in check, quotas, runs in RDS)
 #                 -> SQS queue -> worker service (the LangGraph graph + MCP servers)
-#                    -> Bedrock (Claude, Guardrails) through a VPC endpoint
+#                    -> LLM gateway (LiteLLM, private Cloud Map name) -> Bedrock (Claude)
+#                    -> Bedrock Guardrails through a VPC endpoint
 #                    -> RDS PostgreSQL (checkpoints + runs)
 #                    -> Tavily, AviationStack, OpenWeatherMap through the NAT gateway
 #
 # Nothing is reachable from the internet except CloudFront: the ALB is
 # internal and only accepts CloudFront's origin-facing addresses.
 #
-# Files: network.tf, data.tf, ecs.tf, edge.tf, iam.tf, ecr.tf, monitoring.tf,
-# outputs.tf. Deploy, test and destroy: RUNBOOK.md.
+# Files: network.tf, data.tf, ecs.tf, gateway.tf, edge.tf, iam.tf, ecr.tf,
+# monitoring.tf, outputs.tf. Deploy, test and destroy: RUNBOOK.md.
 
 data "aws_caller_identity" "current" {}
 data "aws_region" "current" {}

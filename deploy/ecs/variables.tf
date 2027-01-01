@@ -99,3 +99,48 @@ variable "api_keys_version" {
   description = "Bump to push new API key values (write-only arguments are sent only when this changes)."
   default     = 1
 }
+
+# ---- the LLM gateway (gateway.tf) ----
+variable "gateway_image_tag" {
+  type        = string
+  description = "Tag of the gateway image in ECR (immutable, like image_tag)."
+  default     = "v1"
+}
+
+variable "gateway_keys_version" {
+  type        = number
+  description = "Bump to rotate the gateway's master and virtual keys; then run the bootstrap task again."
+  default     = 1
+}
+
+variable "worker_budget_usd" {
+  type        = number
+  description = "The worker's gateway budget, USD per day (LiteLLM turns tokens into cost)."
+  default     = 5
+}
+
+variable "worker_tpm" {
+  type    = number
+  default = 200000
+}
+
+variable "worker_rpm" {
+  type    = number
+  default = 60
+}
+
+variable "evals_budget_usd" {
+  type        = number
+  description = "The eval job's gateway budget, USD per day."
+  default     = 3
+}
+
+variable "evals_tpm" {
+  type    = number
+  default = 100000
+}
+
+variable "evals_rpm" {
+  type    = number
+  default = 30
+}

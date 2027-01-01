@@ -1,5 +1,6 @@
 # ECS Fargate (ARM64/Graviton): the API service behind the ALB, and the worker
-# service that takes jobs from SQS. One image, two commands.
+# service that takes jobs from SQS. One image, two commands. The LLM gateway
+# service and the one-off tasks are in gateway.tf.
 
 resource "aws_ecs_cluster" "main" {
   name = local.name
@@ -49,8 +50,16 @@ locals {
     { name = "LOG_FORMAT", value = "json" },
   ]
 
+  # The worker calls Claude through the LLM gateway (gateway.tf): the aliases
+  # replace the model IDs, and it has no Bedrock model permission of its own.
+  worker_env = concat(
+    [for e in local.common_env : e if !contains(["TRIPMATE_FAST_MODEL", "TRIPMATE_SMART_MODEL"], e.name)],
+    local.gateway_client_env,
+  )
+
   # ECS fetches these from Secrets Manager when a task starts.
-  db_password = [{ name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" }]
+  db_password        = [{ name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" }]
+  worker_gateway_key = [{ name = "LLM_GATEWAY_KEY", valueFrom = "${local.gateway_secret}:worker::" }]
   tool_keys = [
     for key in ["TAVILY_API_KEY", "AVIATION_STACK_API_KEY", "OPENWEATHER_API_KEY"] :
     { name = key, valueFrom = "${aws_secretsmanager_secret.tool_keys.arn}:${key}::" }
@@ -109,8 +118,8 @@ resource "aws_ecs_task_definition" "worker" {
     image       = local.image
     essential   = true
     command     = ["python", "-m", "tripmate.worker"]
-    environment = concat(local.common_env, [{ name = "MAX_CONCURRENT_RUNS", value = "4" }])
-    secrets     = concat(local.db_password, local.tool_keys)
+    environment = concat(local.worker_env, [{ name = "MAX_CONCURRENT_RUNS", value = "4" }])
+    secrets     = concat(local.db_password, local.tool_keys, local.worker_gateway_key)
     stopTimeout = 120 # Fargate's maximum: lets in-flight runs finish on a deploy
     logConfiguration = {
       logDriver = "awslogs"
@@ -179,7 +188,7 @@ resource "aws_ecs_service" "worker" {
     ignore_changes = [desired_count] # autoscaling owns it
   }
 
-  depends_on = [aws_iam_role_policy.worker]
+  depends_on = [aws_iam_role_policy.worker, aws_ecs_service.gateway]
 }
 
 # Scale the worker on QUEUE DEPTH, not CPU: a worker waiting on Claude uses

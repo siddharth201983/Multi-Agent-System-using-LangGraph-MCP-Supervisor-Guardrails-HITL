@@ -191,3 +191,64 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
   to_port                      = 443
   ip_protocol                  = "tcp"
 }
+
+# ---------------- the LLM gateway: reachable only from the app tasks ----------------
+resource "aws_security_group" "gateway" {
+  name        = "${local.name}-gateway"
+  description = "LLM gateway: port 4000 from the app tasks only"
+  vpc_id      = aws_vpc.main.id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "gateway_from_app" {
+  security_group_id            = aws_security_group.gateway.id
+  description                  = "From the worker and the eval job"
+  referenced_security_group_id = aws_security_group.app.id
+  from_port                    = 4000
+  to_port                      = 4000
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "app_to_gateway" {
+  security_group_id            = aws_security_group.app.id
+  description                  = "To the LLM gateway"
+  referenced_security_group_id = aws_security_group.gateway.id
+  from_port                    = 4000
+  to_port                      = 4000
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "gateway_https" {
+  security_group_id = aws_security_group.gateway.id
+  description       = "HTTPS out: Bedrock (endpoint), ECR, Secrets Manager, logs"
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+resource "aws_vpc_security_group_egress_rule" "gateway_to_db" {
+  security_group_id            = aws_security_group.gateway.id
+  description                  = "To PostgreSQL (schema litellm)"
+  referenced_security_group_id = aws_security_group.db.id
+  from_port                    = 5432
+  to_port                      = 5432
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "db_from_gateway" {
+  security_group_id            = aws_security_group.db.id
+  description                  = "From the LLM gateway"
+  referenced_security_group_id = aws_security_group.gateway.id
+  from_port                    = 5432
+  to_port                      = 5432
+  ip_protocol                  = "tcp"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "endpoints_from_gateway" {
+  security_group_id            = aws_security_group.endpoints.id
+  description                  = "HTTPS from the LLM gateway (InvokeModel)"
+  referenced_security_group_id = aws_security_group.gateway.id
+  from_port                    = 443
+  to_port                      = 443
+  ip_protocol                  = "tcp"
+}
