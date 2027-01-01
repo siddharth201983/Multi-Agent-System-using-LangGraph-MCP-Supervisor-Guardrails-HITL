@@ -19,12 +19,12 @@ def S(what, why="", watch=""):
 
 
 INTROS = {
-    "full": "Plan A, the classic container design, on one page. The Terraform is in [[deploy/ecs]] (deploy, test "
+    "full": "Plan A (ECS Fargate), the classic container design, on one page. The Terraform is in [[deploy/ecs]] (deploy, test "
             "and destroy: [[deploy/ecs/RUNBOOK.md]]); it isn't deployed yet. CloudFront is the only public "
             "door: it reaches an internal load balancer through a VPC origin. An API service records each run "
             "and queues a job; a worker service runs the LangGraph graph and saves its state in RDS. "
             "[[ha = false]] is the test size (one NAT, single-AZ RDS, one task each); [[ha = true]] doubles it.",
-    "agentcore": "Plan B: the same LangGraph app on Amazon Bedrock AgentCore. The Terraform is in "
+    "agentcore": "Plan B (Bedrock AgentCore): the same LangGraph app on Amazon Bedrock AgentCore. The Terraform is in "
                  "[[deploy/agentcore]] ([[RUNBOOK.md]] next to it); it isn't deployed yet. AgentCore Runtime "
                  "gives every run its own microVM; a thin API (API Gateway, Lambda, DynamoDB) owns sign-in, "
                  "ownership and quotas; AgentCore Memory keeps the checkpoints and AgentCore Gateway fronts the "
@@ -45,6 +45,14 @@ INTROS = {
     "quality": "How a change is proven before it ships: 191 offline tests (four of them against a real "
                "Postgres when one is available), live evals against Bedrock with accuracy, latency and cost, "
                "a gate that turns the numbers into pass or fail, and CI on every pull request.",
+    "network": "Plan A (ECS Fargate) as a network, with the LLM gateway from "
+               "[[docs/design/2027-01-01-llm-gateway-design.md]] added. The gateway, its security group, Cloud "
+               "Map and the eval job are proposed, not built; everything else is Plan A's Terraform, not deployed "
+               "yet. There are two ways into the private subnets, kept apart on purpose: user traffic "
+               "(north-south) comes through CloudFront, the VPC origin and the internal ALB; service-to-service "
+               "traffic (east-west) goes from the worker straight to the gateway. The gateway is not behind the "
+               "ALB, because the ALB is CloudFront's origin, the public door. Dashed boxes are security groups: "
+               "each one names who may connect.",
 }
 
 STEPS = {
@@ -413,5 +421,83 @@ STEPS = {
              "rolls it out on ECS Fargate (Plan A) or as a new AgentCore runtime version (Plan B)."],
             "",
             "Deploys run from a laptop by hand, by choice, for short-lived test stacks."),
+    },
+    # ------------------------------------------------------------------ Plan A network (gateway proposed)
+    "network": {
+        "A request reaches CloudFront, the only public door": S(
+            ["The browser sends [[POST /v1/runs]] with the Cognito access token to CloudFront over HTTPS.",
+             "AWS WAF, attached to CloudFront, applies the managed rules and the rate limit per IP first."],
+            "Only CloudFront has a public address. Everything behind it lives in private subnets.",
+            "Terraform written ([[deploy/ecs/edge.tf]]), not deployed."),
+        "CloudFront enters the VPC through the VPC origin": S(
+            ["A CloudFront VPC origin connects to the internal ALB inside the private subnets, on port 80.",
+             "The ALB's security group accepts port 80 only from CloudFront's origin-facing prefix list."],
+            "The ALB has no public address, so nobody can skip CloudFront and the WAF to reach it.",
+            "HTTP on this hop stays on the AWS network; HTTPS here would need a custom domain."),
+        "The ALB hands /v1 calls to the API tasks": S(
+            ["The app security group accepts port 8000 only from the ALB's security group.",
+             "The API checks the token against Cognito's signing keys (JWKS): signature, issuer, expiry, "
+             "[[token_use]] and [[client_id]]."],
+            "Security groups chain by reference (\"from the ALB's group\"), not by IP ranges, so they keep "
+            "working as tasks come and go."),
+        "The API queues a job and a worker takes it": S(
+            ["The API writes the run, its owner and the quota count to RDS on port 5432.",
+             "It puts a job on SQS and answers [[202]]; a worker long-polls SQS and takes the job."],
+            "SQS is a regional AWS service outside the VPC; the tasks reach it over HTTPS through the NAT "
+            "gateway."),
+        "The worker finds the gateway by a private DNS name": S(
+            ["Proposed: the worker looks up [[litellm.<namespace>]] in a Cloud Map private DNS namespace.",
+             "The name resolves straight to the gateway tasks' private IPs; ECS keeps the records up to date as "
+             "tasks start and stop."],
+            "Service discovery without a load balancer: no extra hop, no extra hourly cost, and nothing that "
+            "CloudFront could ever route to."),
+        "The worker calls the gateway directly, not through the ALB": S(
+            ["Proposed: the worker calls the gateway on port 4000 with its own virtual key, using the Anthropic "
+             "Messages API format.",
+             "The gateway's security group accepts port 4000 only from the app security group: no CIDR, no "
+             "CloudFront, no ALB."],
+            "The ALB is CloudFront's origin, the public door. A service behind it is one CloudFront setting "
+            "away from the internet, and the ALB's group admits CloudFront, not just our tasks. Keeping the "
+            "gateway off the ALB means there is no path from the internet to it at all.",
+            "Private is one layer, not the whole model: the key, the budget and the IAM role still apply."),
+        "Only the gateway may invoke the models": S(
+            ["Proposed: the gateway's task role is the only one with [[bedrock:InvokeModel]]; it signs requests "
+             "with SigV4 and reaches Bedrock through the interface endpoint on port 443.",
+             "The alias [[fast]] maps to Claude Haiku 4.5 and [[smart]] to Claude Sonnet 4.6; if Sonnet fails, "
+             "the gateway's router falls back to Haiku."],
+            "One place holds model access, so a model or a fallback rule changes without redeploying the app.",
+            "If the gateway is down the worker's model calls fail and the run degrades; there is no bypass, or "
+            "budgets would mean nothing."),
+        "The gateway keeps keys, budgets and spend in Postgres": S(
+            ["Proposed: LiteLLM stores its virtual keys, budgets and spend in its own schema [[litellm]] on the "
+             "same RDS instance.",
+             "The database security group accepts port 5432 from the app group and the gateway group only."],
+            "Budgets live in the database, so two gateway tasks ([[ha = true]]) share them correctly.",
+            "Budgets are in US dollars (LiteLLM turns tokens into cost); the per-key limit in tokens is per "
+            "minute (TPM)."),
+        "The guardrail check stays in the app": S(
+            ["The worker still calls [[ApplyGuardrail]] itself, through the same interface endpoint.",
+             "So the endpoint's security group accepts port 443 from the app group (guardrail) and the gateway "
+             "group (models)."],
+            "The fail-closed guardrail is part of the app's safety logic; the gateway only governs model access."),
+        "The eval job is a second consumer with its own key": S(
+            ["Proposed: the eval harness runs as a one-off Fargate task inside the VPC, with the evals virtual "
+             "key.",
+             "Its budget and TPM limit are separate from the worker's, so a big eval run can't starve real users."],
+            "The gateway is private, so evals can't reach it from a laptop; running them in the VPC is also how "
+            "an eval gate would run in CI/CD.",
+            "Other projects (the knowledge assistant, n8n) live outside this VPC and are not consumers in v1."),
+        "Tool calls leave through the NAT gateway": S(
+            ["The worker's tool calls (Tavily search, AviationStack, OpenWeatherMap) go out through the NAT "
+             "gateway in a public subnet.",
+             "The public subnets hold only the NAT gateway: one at test size, one per AZ with [[ha = true]]."],
+            "Outbound only: the internet can't open a connection back to a private task.",
+            "This is the one path that leaves AWS, and it carries user text to third parties."),
+        "Keys and images at task start": S(
+            ["ECS reads the secrets from Secrets Manager when a task starts: the tool keys and the worker's "
+             "gateway key for the worker; the master key and the database secret for the gateway (proposed).",
+             "Image layers come from S3 through the free S3 gateway endpoint, so they skip the NAT."],
+            "Proposed: Terraform writes the gateway keys as write-only values, so they never reach the plan or "
+            "the state file."),
     },
 }

@@ -2,7 +2,7 @@
  {
   "key": "full",
   "file": "tripmate-01-full",
-  "title": "Plan A: TripMate on ECS Fargate (Terraform in deploy/ecs), on one page",
+  "title": "Plan A (ECS Fargate): TripMate on one page (Terraform in deploy/ecs)",
   "steps": [
    {
     "t": "A traveller signs in and asks for a trip",
@@ -230,7 +230,7 @@
  {
   "key": "agentcore",
   "file": "tripmate-01b-agentcore",
-  "title": "Plan B: TripMate on Amazon Bedrock AgentCore (Terraform in deploy/agentcore)",
+  "title": "Plan B (Bedrock AgentCore): the same app, serverless (Terraform in deploy/agentcore)",
   "steps": [
    {
     "t": "A traveller opens TripMate",
@@ -1122,6 +1122,189 @@
      [
       "ecr",
       "q_ecs"
+     ]
+    ],
+    "n": []
+   }
+  ]
+ },
+ {
+  "key": "network",
+  "file": "tripmate-07-network",
+  "title": "Plan A (ECS Fargate) network: VPC, subnets, security groups and the proposed LLM gateway",
+  "steps": [
+   {
+    "t": "A request reaches CloudFront, the only public door",
+    "e": [
+     [
+      "travellers",
+      "a_cognito"
+     ],
+     [
+      "travellers",
+      "a_cloudfront"
+     ],
+     [
+      "a_waf",
+      "a_cloudfront"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "CloudFront enters the VPC through the VPC origin",
+    "e": [
+     [
+      "a_cloudfront",
+      "alb"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The ALB hands /v1 calls to the API tasks",
+    "e": [
+     [
+      "alb",
+      "a_api"
+     ],
+     [
+      "a_api",
+      "a_cognito"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The API queues a job and a worker takes it",
+    "e": [
+     [
+      "a_api",
+      "rds"
+     ],
+     [
+      "a_api",
+      "a_sqs"
+     ],
+     [
+      "a_sqs",
+      "a_worker"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The worker finds the gateway by a private DNS name",
+    "e": [
+     [
+      "a_worker",
+      "cloudmap"
+     ],
+     [
+      "gw_litellm",
+      "cloudmap"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The worker calls the gateway directly, not through the ALB",
+    "e": [
+     [
+      "a_worker",
+      "gw_litellm"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Only the gateway may invoke the models",
+    "e": [
+     [
+      "gw_litellm",
+      "vpce"
+     ],
+     [
+      "vpce",
+      "haiku"
+     ],
+     [
+      "vpce",
+      "sonnet"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The gateway keeps keys, budgets and spend in Postgres",
+    "e": [
+     [
+      "gw_litellm",
+      "rds"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The guardrail check stays in the app",
+    "e": [
+     [
+      "a_worker",
+      "vpce"
+     ],
+     [
+      "vpce",
+      "bedrock_guardrails"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "The eval job is a second consumer with its own key",
+    "e": [
+     [
+      "eval_job",
+      "gw_litellm"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Tool calls leave through the NAT gateway",
+    "e": [
+     [
+      "a_worker",
+      "nat"
+     ],
+     [
+      "nat",
+      "tavily"
+     ],
+     [
+      "nat",
+      "aviationstack_api"
+     ],
+     [
+      "nat",
+      "openweather"
+     ]
+    ],
+    "n": []
+   },
+   {
+    "t": "Keys and images at task start",
+    "e": [
+     [
+      "secrets",
+      "a_worker"
+     ],
+     [
+      "secrets",
+      "gw_litellm"
+     ],
+     [
+      "s3_endpoint",
+      "a_worker"
      ]
     ],
     "n": []

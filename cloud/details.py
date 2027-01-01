@@ -1,16 +1,17 @@
 """What each box in the TripMate diagrams is, keyed by the diagram node id (Diagram(..., nodeid=...)).
 
 Drawn from the code on branch feat/production-ready (31 Dec 2026).
-Fields: t title, w what it is, st status (built / in use / Terraform written), c where it is defined,
+Fields: t title, w what it is, st status (built / in use / Terraform written / proposed), c where it is defined,
 f facts, x things to watch. [[x]] renders as code.
 """
 
 BUILT = "Built and tested: in the repo today"
 IN_USE = "In use today (Amazon Bedrock, us-east-1)"
-PLAN_A = "Terraform written (deploy/ecs, Plan A): ready to deploy, not deployed yet"
-PLAN_B = "Terraform written (deploy/agentcore, Plan B): ready to deploy, not deployed yet"
+PLAN_A = "Terraform written (deploy/ecs, Plan A · ECS Fargate): ready to deploy, not deployed yet"
+PLAN_B = "Terraform written (deploy/agentcore, Plan B · Bedrock AgentCore): ready to deploy, not deployed yet"
 BOTH = "Terraform written for both plans: not deployed yet"
 THIRD = "In use (third-party service)"
+PROPOSED = "Proposed (design 2027-01-01, docs/design): not built"
 
 DETAILS = {
     # ------------------------------------------------------------------ people
@@ -136,12 +137,14 @@ DETAILS = {
     "vpce": {"t": "VPC endpoint: bedrock-runtime", "w": "An interface endpoint, so model calls go to Bedrock over AWS's private network, not through the NAT gateway.",
              "st": PLAN_A, "c": "deploy/ecs/network.tf · enable_bedrock_endpoint",
              "f": ["Prompts carry user requests; this keeps them off the public internet.",
-                   "A free S3 gateway endpoint also lets ECR image layers skip the NAT."]},
+                   "A free S3 gateway endpoint also lets ECR image layers skip the NAT."],
+             "x": ["Proposed (LLM gateway design): the gateway becomes the only caller of InvokeModel here; the app keeps ApplyGuardrail."]},
     "rds": {"t": "RDS PostgreSQL 17", "w": "Holds the LangGraph checkpoints and the run register (runs and daily quotas), so any worker can resume a paused run.",
             "st": PLAN_A, "c": "deploy/ecs/data.tf · tripmate/checkpoint.py · tripmate/runs.py (PostgresRunStore)",
             "f": ["db.t4g.micro; single-AZ at test size, Multi-AZ with [[ha = true]].",
                   "RDS manages the password in Secrets Manager: it never appears in Terraform or the task definition.",
-                  "Connection pools; schema setup takes an advisory lock so tasks starting together don't collide (tested on a real Postgres)."]},
+                  "Connection pools; schema setup takes an advisory lock so tasks starting together don't collide (tested on a real Postgres)."],
+            "x": ["Proposed (LLM gateway design): a separate schema [[litellm]] for the gateway's keys, budgets and spend, and port 5432 opened to the gateway's security group."]},
     "a_sqs": {"t": "SQS jobs queue (Plan A)", "w": "The token system between the API and the worker: one message per start or resume job.",
               "st": PLAN_A, "c": "deploy/ecs/data.tf · tripmate/execution.py (SqsExecutor) · tripmate/worker.py",
               "f": ["Visibility timeout 20 minutes, longer than any run.",
@@ -167,6 +170,29 @@ DETAILS = {
             "f": ["Scan on push; only the last five images are kept."]},
     "q_ecs": {"t": "ECS Fargate or AgentCore Runtime", "w": "Where a new image goes: a rolling ECS deploy (Plan A) or a new runtime version behind the pinned endpoint (Plan B).",
               "st": BOTH},
+
+    # ------------------------------------------------------------------ Plan A network: the proposed LLM gateway
+    "gw_litellm": {"t": "LLM gateway: LiteLLM proxy (proposed)", "w": "A private ECS service in front of Bedrock: the only component allowed to invoke models. Consumers call it with their own virtual key in the Anthropic Messages format.",
+                   "st": PROPOSED, "c": "docs/design/2027-01-01-llm-gateway-design.md",
+                   "f": ["Aliases [[fast]] (Haiku 4.5) and [[smart]] (Sonnet 4.6); the router falls back from smart to fast.",
+                         "Per-key budgets in US dollars and limits in tokens per minute; spend recorded per key in its Postgres schema.",
+                         "Reached by a private Cloud Map name on port 4000; its security group accepts the app security group only.",
+                         "Own image in ECR, built from a pinned LiteLLM release; one task at test size, two with [[ha = true]]."],
+                   "x": ["Not behind the internal ALB: that ALB is CloudFront's origin, the public door.",
+                         "Every model call depends on it, so it must be highly available; if it's down, runs degrade rather than bypass it.",
+                         "First step is a local spike: confirm forced tool calls survive its [[/v1/messages]] endpoint."]},
+    "cloudmap": {"t": "AWS Cloud Map private namespace (proposed)", "w": "Private DNS for service discovery inside the VPC: [[litellm.<namespace>]] resolves to the gateway tasks' private IPs.",
+                 "st": PROPOSED, "c": "docs/design/2027-01-01-llm-gateway-design.md",
+                 "f": ["ECS registers and removes the tasks as they start and stop.",
+                       "Service-to-service calls need no load balancer: no extra hop, no hourly cost."]},
+    "eval_job": {"t": "Eval job: a one-off Fargate task (proposed)", "w": "Runs [[evals/run_evals.py]] inside the VPC as a second gateway consumer, with its own virtual key.",
+                 "st": PROPOSED, "c": "docs/design/2027-01-01-llm-gateway-design.md",
+                 "f": ["The worker's task definition with a command override; [[evals/]] gets added to the Plan A image.",
+                       "Its budget and TPM limit are separate, so a big eval run can't starve real users."],
+                 "x": ["The gateway is private, so evals can't reach it from a laptop."]},
+    "s3_endpoint": {"t": "S3 gateway endpoint", "w": "A free VPC gateway endpoint: ECR image layers come from S3, so image pulls skip the NAT gateway.",
+                    "st": PLAN_A, "c": "deploy/ecs/network.tf · aws_vpc_endpoint.s3",
+                    "f": ["A route-table entry, not a network interface: it has no security group and no hourly charge."]},
 
     # ------------------------------------------------------------------ outside
     "tavily": {"t": "Tavily MCP server", "w": "Remote MCP server ([[mcp.tavily.com]]) used by the hotel agent for web search.",

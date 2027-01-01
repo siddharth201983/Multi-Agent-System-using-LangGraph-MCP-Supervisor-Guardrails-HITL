@@ -164,7 +164,8 @@ TEMPLATE = r"""<!doctype html>
   <h1>TripMate: multi-agent travel planner on Amazon Bedrock · architecture and end-to-end flows</h1>
   <p>Diagrams as code (mingrammer <code style="background:#2e5486;color:#fff">diagrams</code>, cloud/architecture.py), drawn from the
      code after the production fixes · 31 Dec 2026 · the app, CI and the Terraform for both plans are built and tested; neither plan
-     is deployed yet: Plan A on ECS Fargate (deploy/ecs), Plan B on Bedrock AgentCore (deploy/agentcore)</p>
+     is deployed yet: Plan A on ECS Fargate (deploy/ecs), Plan B on Bedrock AgentCore (deploy/agentcore) · 1 Jan 2027: tab 8 adds
+     Plan A's network with the proposed LLM gateway (design only, docs/design)</p>
 </header>
 <nav id="tabs"></nav>
 <main>
@@ -378,9 +379,10 @@ function open(key, step) {
 
 function init() {
   const nav = document.getElementById("tabs");
-  const TAB = { full: "Plan A · ECS Fargate (one page)", agentcore: "Plan B · Bedrock AgentCore (one page)",
+  const TAB = { full: "Plan A (ECS Fargate) · one page", agentcore: "Plan B (Bedrock AgentCore) · one page",
                 workflow: "Agent workflow", e2e: "One request, end to end",
-                guardrail: "Guardrail layers", identity: "Identity and secrets", quality: "Tests, evals, delivery" };
+                guardrail: "Guardrail layers", identity: "Identity and secrets", quality: "Tests, evals, delivery",
+                network: "Plan A (ECS Fargate) · network + LLM gateway (proposed)" };
   DATA.flows.forEach((f, i) => {
     const b = document.createElement("button");
     b.textContent = (i + 1) + " · " + (TAB[f.key] || f.title);

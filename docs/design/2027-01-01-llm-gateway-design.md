@@ -2,6 +2,10 @@
 
 Date: 2027-01-01. Status: **proposed, waiting for approval.** Nothing here is built yet.
 
+Names used everywhere in this repo: **Plan A** is the ECS Fargate deployment (`deploy/ecs`),
+**Plan B** is the Bedrock AgentCore deployment (`deploy/agentcore`). This design changes Plan A
+only.
+
 ## Why
 
 Today every part of TripMate that talks to a model does it directly with the Anthropic SDK
@@ -62,12 +66,12 @@ that AI platform roles ask for. The design has to make sense on its own merits, 
 
 ## Approaches
 
-| | Approach | Verdict |
-|---|---|---|
-| A | LiteLLM as a third ECS service in Plan A, private | **Chosen.** Same pattern as AWS's "Multi-Provider Generative AI Gateway" guidance (LiteLLM on ECS), minus the internet-facing load balancer, because every consumer is inside the VPC. |
-| B | Local docker compose only | Cheapest, but nothing deployed to show. May be kept as a dev convenience. |
-| C | Also in Plan B | Rejected (see Non-goals). |
-| – | Hosted SaaS gateway | Rejected for v1: all prompts through a third party, and less platform work to show. |
+| Option | Verdict |
+|---|---|
+| **Private ECS service inside Plan A** (LiteLLM) | **Chosen.** Same pattern as AWS's "Multi-Provider Generative AI Gateway" guidance (LiteLLM on ECS), minus the internet-facing load balancer, because every consumer is inside the VPC. |
+| Local docker compose only | Cheapest, but nothing deployed to show. May be kept as a dev convenience. |
+| Also inside Plan B (AgentCore) | Rejected (see Non-goals). |
+| Hosted SaaS gateway | Rejected for v1: all prompts through a third party, and less platform work to show. |
 
 ## Design
 
@@ -110,6 +114,38 @@ eval job (one-off ECS task) ──virtual key──┘        │
    budgets and TPM limits that cap the blast radius + only the gateway's role can invoke models +
    the master key only in Secrets Manager and the bootstrap task + a pinned, scanned image.
 
+## Network
+
+Diagram: `cloud/out/tripmate-07-network.png` (tab "Plan A network" in `TRIPMATE-ARCHITECTURE.html`).
+
+Plan A's VPC (`10.20.0.0/16`) spans two AZs. Public subnets hold only the NAT gateway. Private
+subnets hold the internal ALB, the API, worker and gateway tasks, RDS, and the Bedrock interface
+endpoint. There are two ways in, and they are kept apart on purpose:
+
+1. **User traffic (north-south).** Browser → CloudFront (+ WAF) → CloudFront VPC origin →
+   internal ALB → API tasks. The ALB has no public address; its security group admits only
+   CloudFront's origin-facing address range.
+2. **Service-to-service (east-west).** Worker → gateway. The worker resolves a private Cloud Map
+   DNS name (`litellm.<namespace>`, port 4000) straight to the gateway tasks. The gateway's
+   security group admits only the app security group.
+
+Why the gateway is not behind the ALB: the ALB is CloudFront's origin, the door for the public.
+Anything routed through it is one CloudFront setting away from being reachable from the
+internet, and its security group admits CloudFront, not just our tasks. Keeping the gateway off
+the ALB means there is no path from the internet to it at all, and service-to-service calls skip
+a hop they don't need.
+
+| Security group | Accepts | From |
+|---|---|---|
+| `alb` | 80 | CloudFront origin-facing prefix list only |
+| `app` (API, worker, eval job) | 8000 | `alb` |
+| `gateway` (new) | 4000 | `app` only |
+| `db` | 5432 | `app`, `gateway` |
+| `endpoints` (Bedrock) | 443 | `app` (ApplyGuardrail), `gateway` (InvokeModel) |
+
+Outbound: the gateway reaches Bedrock through the interface endpoint and Postgres directly; the
+worker reaches the tool APIs (Tavily, AviationStack, OpenWeatherMap) through the NAT gateway.
+
 ## Spike first (throwaway, local, no AWS calls)
 
 Run LiteLLM locally in Docker with Bedrock pointed at a local mock endpoint and dummy
@@ -138,6 +174,8 @@ which route the build uses.
   runs on X86_64 Fargate).
 - The health-check path, and how LiteLLM takes its database URL (environment parts or a small
   entrypoint that assembles it).
+- Keep the gateway off the internet at startup: LiteLLM fetches its model price list from GitHub
+  by default; use the local copy bundled in the image instead.
 - Bedrock prices for the two profiles in LiteLLM's cost map. If they are missing, set per-token
   costs in the config, or budgets won't count.
 - Budget numbers. Proposal for the test stack: worker USD 5 a day and 200k TPM; evals USD 3 a day
