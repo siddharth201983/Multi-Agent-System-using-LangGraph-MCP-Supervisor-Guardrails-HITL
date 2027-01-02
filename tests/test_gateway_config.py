@@ -147,3 +147,16 @@ def test_a_rejected_key_or_spent_budget_raises_an_alarm():
     assert "aws_cloudwatch_log_group.worker.name" in metric_filter
     alarm = _block(monitoring, "resource", "aws_cloudwatch_metric_alarm.llm_access_denied")
     assert "LLMAccessDenied" in alarm and "local.alarm_actions" in alarm
+
+
+def test_only_the_gateway_role_may_invoke_models():
+    """Every other role reaches a model only through the gateway (checked on AWS, 2 Jan 2027)."""
+    import re
+
+    tf = "\n".join(p.read_text() for p in sorted(GATEWAY.parent.glob("*.tf")))
+    docs = dict(re.findall(r'^data "aws_iam_policy_document" "(\w+)" \{(.*?)^\}', tf, re.S | re.M))
+    invokers = sorted(name for name, body in docs.items() if "bedrock:InvokeModel" in body)
+    assert invokers == ["gateway"]
+    assert tf.count("bedrock:InvokeModel") == docs["gateway"].count("bedrock:InvokeModel")  # nowhere else
+    # No bedrock:* action (the region wildcard inside foundation-model ARNs is fine) and no managed Bedrock policy.
+    assert '"bedrock:*"' not in tf and "AmazonBedrock" not in tf

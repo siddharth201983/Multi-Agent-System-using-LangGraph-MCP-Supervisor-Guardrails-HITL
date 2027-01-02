@@ -96,18 +96,19 @@ Review before applying:
 
 - 100 to add at test size (102 with `alarm_email` set, 2 more with `ha = true`;
   step 3 already made 3), **0 to change, 0 to destroy**.
-- `aws_db_instance.main`: `multi_az = false`, `db.t4g.micro`, no password
-  anywhere (RDS manages it in Secrets Manager).
+- `aws_db_instance.main`: `multi_az = false`, `db.t4g.micro`. It also shows
+  `password_wo = (write-only attribute)`: Terraform prints that field for every new
+  database, and it is empty here, because RDS manages the password in Secrets Manager.
 - `aws_lb.internal`: `internal = true`.
-- `aws_secretsmanager_secret_version.tool_keys`: the value shows as write-only.
+- `aws_secretsmanager_secret_version.tool_keys` and `.gateway_keys`: each value shows
+  as `(write-only attribute)`.
 - One `aws_nat_gateway` (test size).
-- `aws_iam_role_policy.worker`: no `bedrock:InvokeModel`; only
-  `aws_iam_role_policy.gateway` has it.
-- `aws_secretsmanager_secret_version.gateway_keys`: the value shows as write-only.
-- `aws_ecs_task_definition.gateway`: two containers, `db-init` (master
-  database user) and `gateway` (`DB_USER` is `litellm`), and its own execution
-  role; only `aws_iam_role_policy.gateway_execution_secrets` names the master
-  database secret besides the shared one.
+- `aws_iam_role_policy.gateway`: `bedrock:InvokeModel` and
+  `InvokeModelWithResponseStream`, on the profiles and on the models.
+
+The plan can't show the rest. The task definitions and the other roles' policies contain
+ARNs that only exist after the apply, so they print as `(known after apply)`; step 5 checks
+them on the real resources.
 
 ```bash
 terraform apply tripmate.plan
@@ -119,12 +120,12 @@ The database takes 5-10 minutes; CloudFront goes live a few minutes after
 ## 5. Register the gateway keys (one-off task)
 
 The gateway is private, so its admin runs inside the VPC, as a one-off task on
-the app image. First wait for the gateway service, then set up a few
+the app image. First wait for all three services, then set up a few
 variables used by every one-off task below:
 
 ```bash
 C="$(terraform output -raw cluster)"
-aws ecs wait services-stable --cluster "$C" --services gateway
+aws ecs wait services-stable --cluster "$C" --services gateway api worker
 SUBNETS="$(terraform output -raw private_subnets)"
 SG="$(terraform output -raw worker_security_group)"
 NET="awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=DISABLED}"
@@ -133,6 +134,25 @@ Q=(--query 'tasks[0].taskArn' --output text)
 X='tasks[0].containers[0].exitCode'
 ADMIN="$(terraform output -raw gateway_admin_task)"
 ```
+
+Check what the plan couldn't show, on the real resources:
+
+```bash
+S='services[].[serviceName,runningCount,desiredCount]'
+aws ecs describe-services --cluster "$C" --services gateway api worker --query "$S" --output text
+TQ='taskDefinition.containerDefinitions[].[name,image]'
+aws ecs describe-task-definition --task-definition "$C-gateway" --query "$TQ" --output text
+DQ="taskDefinition.containerDefinitions[?name=='gateway'] | [0]"
+DQ="$DQ.environment[?name=='DB_USER'].value | [0]"
+aws ecs describe-task-definition --task-definition "$C-gateway" --query "$DQ" --output text
+RP=(--role-name "$C-worker" --policy-name tripmate-worker)
+aws iam get-role-policy "${RP[@]}" --query 'PolicyDocument.Statement[].Action' --output text
+```
+
+Each service shows `1 1`. `db-init` runs the app image and `gateway` the gateway image,
+both `:v1`. The gateway's database user is `litellm`. The worker's actions are
+`bedrock:ApplyGuardrail` and four `sqs:` ones, with no `InvokeModel`. Keep the `| [0]` in
+the `DB_USER` query: with two filters in a row and no pipe, it prints nothing.
 
 Run the bootstrap (it registers the worker's and the eval job's keys with
 their budgets; safe to run again):
@@ -239,16 +259,18 @@ for them; any text works for a destroy).
 terraform destroy
 ```
 
-It takes 15-20 minutes (the database, then CloudFront, then its VPC origin).
+It takes 15-20 minutes (the database, then CloudFront, then its VPC origin). Wait for
+`Destroy complete!`: until then the state stays locked, and the VPC origin alone can take
+10-15 minutes.
 The secrets (keys) and both image repositories are deleted at once; nothing
 waits in a recovery window.
 If it ends with `DependencyViolation` on the VPC or a subnet, CloudFront's
 service-managed network interfaces were still detaching: wait 5 minutes and
-run `terraform destroy` again. Then check nothing tagged `Project=tripmate`
-is left:
+run `terraform destroy` again. Then check nothing tagged `Plan=A-ecs`
+is left (`Project=tripmate` would also list Plan B's resources):
 
 ```bash
-T=(--tag-filters Key=Project,Values=tripmate)
+T=(--tag-filters Key=Plan,Values=A-ecs)
 aws resourcegroupstaggingapi get-resources "${T[@]}" --query 'ResourceTagMappingList[].ResourceARN'
 ```
 
@@ -301,7 +323,7 @@ failing. The worker drains for up to 120 seconds on the way out.
 |---|---|
 | Apply fails just after creating a role (AccessDenied) | IAM changes take a few seconds to spread. Run `terraform apply` again. |
 | Apply stops with "lookup sqs.us-east-1.amazonaws.com: no such host" (or another service) | Your machine's DNS failed for that one call: AWS never saw it, so nothing was made for that resource. Check the service answers now (for SQS, `aws sqs list-queues`), then follow the next row. |
-| Apply stopped partway (any error) | What it made is in the state: don't destroy it. A saved plan can't be applied twice, so fix the cause, run step 4's `terraform plan -out=tripmate.plan` again, check it adds only what is missing (0 to change, 0 to destroy), and apply that. |
+| Apply stopped partway (any error) | What it made is in the state, so you don't need to destroy it. A saved plan can't be applied twice, so fix the cause, run step 4's `terraform plan -out=tripmate.plan` again, check it adds only what is missing (0 to change, 0 to destroy), and apply that. |
 | Tasks start and stop again | Read the log: `Invalid TripMate settings` names the bad setting; `exec format error` means the image wasn't built for `linux/arm64`. |
 | CloudFront returns 502 or 504 | The API task isn't healthy yet (check step 7), or the VPC origin is still deploying (up to about 10 minutes after create). |
 | The gateway service never becomes stable | Read the gateway log group: the `db-init` stream must end with `role litellm and schema litellm are ready`. "the database refused or failed" there means the master secret or TLS; a `gateway` stream that stops at the migrations means the role. |

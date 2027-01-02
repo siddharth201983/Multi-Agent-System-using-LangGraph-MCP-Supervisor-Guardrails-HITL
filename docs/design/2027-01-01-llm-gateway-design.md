@@ -1,6 +1,6 @@
 # Design: an LLM gateway in front of Bedrock (Plan A)
 
-Date: 2027-01-01. Status: **built 2027-01-01: code, tests and Terraform (`deploy/ecs`), not deployed yet.** Plan: `docs/design/2027-01-01-llm-gateway-plan.md`. Two changes from this design came out of a security review during the build; they are marked "Changed in the build".
+Date: 2027-01-01. Status: **built 2027-01-01; deployed to AWS (Plan A, test size), tested end to end and destroyed on 2027-01-02** ([results](#tested-on-aws-2-january-2027)). Plan: `docs/design/2027-01-01-llm-gateway-plan.md`. Two changes from this design came out of a security review during the build; they are marked "Changed in the build".
 
 Names used everywhere in this repo: **Plan A** is the ECS Fargate deployment (`deploy/ecs`),
 **Plan B** is the Bedrock AgentCore deployment (`deploy/agentcore`). This design changes Plan A
@@ -227,6 +227,32 @@ endpoint and fake credentials.
   costs in the config, or budgets won't count.
 - Budget numbers. Proposal for the test stack: worker USD 5 a day and 200k TPM; evals USD 3 a day
   and 100k TPM.
+
+## Tested on AWS (2 January 2027)
+
+Plan A at test size (one NAT, single-AZ RDS, one task per service), from `main` at `eee5e85`,
+following `deploy/ecs/RUNBOOK.md`; destroyed the same day.
+
+- The first apply (1 January) stopped at 79 of 100 resources: EC2 rejected an apostrophe in the
+  ALB security group's description, which `terraform validate` doesn't check. It was fixed, with
+  a test over every security group description (`tests/test_aws_limits.py`), and the stack was
+  rebuilt.
+- After the apply: gateway, API and worker stable (1/1). The gateway task runs `db-init` on the
+  app image and LiteLLM on the gateway image, and connects as `litellm`. The worker role's only
+  actions are `bedrock:ApplyGuardrail` and four SQS ones.
+- Bootstrap: exit code 0, both consumers created.
+- A plan through the gateway ("Plan 3 days in Tokyo with a nice hotel"): every model call,
+  `POST /v1/messages` to `litellm.<name>.internal:4000`, returned 200. The first step made 4
+  calls in 22.8 s (4,856 input and 1,727 output tokens); the draft was approved and the run
+  completed with five sources.
+- Guardrail: an off-topic request was blocked in 0.93 s with one model call.
+- Second consumer: the eval job, on its own key, ran the routing suite (3 cases, exact match 1.0,
+  p50 1.22 s, p95 2.32 s, estimated USD 0.00582).
+- Budget: a throwaway key's second call was refused with `budget_exceeded`.
+- Spend: `tripmate-worker` USD 0.0811 of 5.00 a day and `tripmate-evals` USD 0.0058 of 3.00.
+  The gateway's figure for the eval job matches the app's own estimate.
+- Not exercised on AWS: the Sonnet-to-Haiku fallback and the TPM limits. The local spike and the
+  tests cover both.
 
 ## Known limits (accepted for v1)
 

@@ -48,7 +48,7 @@ INTROS = {
                  "the final answer is checked on the way out, and the browser cleans it again before showing it.",
     "identity": "Who each person and piece is, where the keys live, and what each one may see. The local IAM "
                 "user is in use today; the roles, Cognito and the secrets are in the Terraform for both plans.",
-    "quality": "How a change is proven before it ships: 241 offline tests (six of them against a real "
+    "quality": "How a change is proven before it ships: 243 offline tests (six of them against a real "
                "Postgres when one is available), live evals against Bedrock with accuracy, latency and cost, "
                "a gate that turns the numbers into pass or fail, and CI on every pull request.",
 }
@@ -421,7 +421,7 @@ STEPS = {
     # ------------------------------------------------------------------ quality
     "quality": {
         "Offline tests on every change": S(
-            ["241 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
+            ["243 tests with a fake model and fake tools: the graph, guardrails, routing, runs and quotas, auth, "
              "the API, the three entry points, the UI's CSP rules, and the LLM gateway (client, key admin, "
              "image config).",
              "The Postgres store and checkpointer tests run against a real database when [[TRIPMATE_TEST_PG]] "
